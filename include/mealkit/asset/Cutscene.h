@@ -2,7 +2,6 @@
 
 #include "mealkit/core/Math.h"
 #include "mealkit/core/Reflect.h"
-#include "mealkit/sim/Table.h"
 
 #include <memory>
 #include <string>
@@ -11,23 +10,23 @@
 #include <vector>
 
 // Cutscenes (docs/ROADMAP.md stage 4 "Virtual cameras + cutscenes"): camera animations made in Blender and exported as glTF, only played back.
-// View-side only. No timeline editor: one row of assets/tables/cutscenes.table per cutscene, edited in the [Tables] panel.
-//   row intro
+// View-side only. No timeline editor: one file per cutscene, assets/cutscenes/<name>.cutscene ("@format cutscene 1", name = file name):
 //   file models/cutscenes/intro.glb   ← glTF with an animated camera node
-//   clip                              ← glTF animation name (empty = the first)
-//   events 0 CutsceneStart 2.5 Whoosh ← "seconds feedback row" pairs
+//   clip flyover                      ← glTF animation name (no line = the first)
+//   blendOut 0.8                      ← other CutsceneSettings fields, one per line
+//   event 0 CutsceneStart             ← at this second, play this feedback reaction (one line per event)
+//   event 2.5 Whoosh
 // The camera node is the first node with a glTF camera. Its parents are taken as static (their rest transform).
 namespace mealkit::asset {
 
-MEALKIT_STRUCT(CutsceneRow) {
+MEALKIT_STRUCT(CutsceneSettings) {
     MEALKIT_FIELD(std::string, file, {}, "glTF file with an animated camera (relative to assets)");
     MEALKIT_FIELD(std::string, clip, {}, "Animation name (empty: the first)");
     MEALKIT_FIELD(bool, blockInput, true, "Block player input while playing");
     MEALKIT_FIELD(f32, blendIn, 0.0f, "Blend from the game camera (s)");
     MEALKIT_FIELD(f32, blendOut, 0.8f, "Blend back to the game camera (s)");
-    MEALKIT_FIELD(std::string, events, {}, "Events \"seconds feedback row\" pairs");
 };
-inline constexpr const char* kCutsceneTable = "tables/cutscenes.table"; // relative to assets
+inline constexpr const char* kCutsceneFolder = "cutscenes"; // kind folder under assets, files are <name>.cutscene
 
 // One baked camera frame in MealKit coordinates (left-handed, y up). The camera looks along rotate(rotation, +z)
 struct CameraKey {
@@ -53,16 +52,16 @@ class Cutscenes {
 public:
     struct Cutscene {
         std::string name;
-        CutsceneRow row;
-        std::vector<std::pair<f32, std::string>> events; // seconds, feedback row (sorted)
+        CutsceneSettings settings;
+        std::vector<std::pair<f32, std::string>> events; // seconds, feedback reaction (sorted)
         std::shared_ptr<const CameraClip> clip;           // null if the file failed to load
     };
 
-    // Parses rows and loads their files (warnings: missing files, bad events, unknown clip names)
-    void build(const sim::Table<CutsceneRow>& table, std::string* warnings = nullptr);
-    // Reads assets/tables/cutscenes.table (false if missing: no cutscenes)
+    // Parses one .cutscene file's text and loads its camera file (replaces a cutscene of that name). Problems go to errors.
+    bool parse(std::string_view source, const std::string& path, const std::string& name, std::vector<std::string>& errors);
+    // Reads every assets/cutscenes/*.cutscene (and source modules' ones; false if there are none)
     bool load();
-    // Rereads the table when it changed (checked every 0.25 s of dt). True if reloaded
+    // Rereads the files when one changed, appeared or went away (checked every 0.25 s of dt). True if reloaded
     bool poll(f64 dt);
 
     const Cutscene* find(std::string_view name) const; // nullptr if missing
@@ -71,8 +70,7 @@ public:
 
 private:
     std::vector<Cutscene> m_cutscenes;
-    std::string m_path;
-    unsigned long long m_time = 0;
+    unsigned long long m_signature = 0; // file names and times of the last load
     f64 m_check = 0.0;
 };
 

@@ -3,7 +3,7 @@
 #include "mealkit/asset/AnimIk.h"
 
 #include "mealkit/core/Log.h"
-#include "mealkit/data/Tables.h"
+#include "mealkit/core/TextFormat.h"
 #include "mealkit/platform/Paths.h"
 
 #include <algorithm>
@@ -15,30 +15,12 @@ namespace {
 
 constexpr f64 kTableCheckSeconds = 0.25;
 
-std::vector<std::string_view> words(std::string_view s) {
-    std::vector<std::string_view> out;
-    size_t i = 0;
-    while (i < s.size()) {
-        while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) ++i;
-        const size_t start = i;
-        while (i < s.size() && s[i] != ' ' && s[i] != '\t') ++i;
-        if (i > start) out.push_back(s.substr(start, i - start));
-    }
-    return out;
-}
-
 bool number(std::string_view s, f32& out) {
     // strtof: Apple's libc++ has no float std::from_chars
     const std::string text(s);
     char* end = nullptr;
     out = std::strtof(text.c_str(), &end);
     return !text.empty() && end == text.c_str() + text.size();
-}
-
-void warn(std::string* warnings, const std::string& text) {
-    if (!warnings) return;
-    if (!warnings->empty()) *warnings += "; ";
-    *warnings += text;
 }
 
 // "speed > 0.5", "grounded", "!grounded", "end"
@@ -206,122 +188,172 @@ bool AnimParams::fired(std::string_view name) const {
     return std::find(triggers.begin(), triggers.end(), name) != triggers.end();
 }
 
-void AnimStates::build(const sim::Table<AnimState>& table, std::string* warnings) {
-    m_sets.clear();
-    std::vector<std::pair<u32, u32>> where(table.size()); // row → (set, state)
-    for (u32 r = 0; r < table.size(); ++r) {
-        const std::string& id = table.id(r);
-        const size_t dot = id.find('.');
-        if (dot == std::string::npos || dot == 0 || dot + 1 == id.size()) {
-            warn(warnings, "row " + id + ": id must be <set>.<state>");
-            where[r] = {~0u, 0};
+bool AnimStates::parse(std::string_view source, const std::string& path, const std::string& setName, std::vector<std::string>& errors) {
+    text::LineReader r(source, text::kAnim, path);
+    Set set{setName, {}};
+    struct Pending {
+        u32 state;
+        u32 line;
+        std::vector<std::string_view> words; // after "->"
+    };
+    std::vector<Pending> pending; // transitions, resolved once every state exists
+    std::vector<std::string_view> w;
+    text::Line line;
+    State* state = nullptr;
+    u32 blendIndent = 0;  // indentation of the "blend" line while its clip lines follow (0 = none)
+    bool blend2d = false;
+    while (r.next(line)) {
+        if (blendIndent && line.indent > blendIndent && state) { // "clip x [y]" under blend
+            text::splitWords(line.text, w);
+            Point p{std::string(w[0]), 0.0f, 0.0f};
+            if (w.size() != (blend2d ? 3u : 2u) || !text::parseNumber(w[1], p.at) || (blend2d && !text::parseNumber(w[2], p.at2)))
+                r.error(line, blend2d ? "expected \"<clip> <x> <y>\" under a 2D blend" : "expected \"<clip> <value>\" under blend");
+            else state->points.push_back(std::move(p));
             continue;
         }
-        const std::string setName = id.substr(0, dot);
-        i32 s = findSet(setName);
-        if (s < 0) {
-            s = static_cast<i32>(m_sets.size());
-            m_sets.push_back({setName, {}});
-        }
-        Set& set = m_sets[static_cast<u32>(s)];
-        const AnimState& row = table[r];
-        State state;
-        state.name = id.substr(dot + 1);
-        state.blendParam = row.blendParam;
-        state.blendParam2 = row.blendParam2;
-        state.rootMotion = row.rootMotion;
-        state.loop = row.loop;
-        state.speed = row.speed;
-        state.blendIn = std::max(0.0f, row.blendIn);
-        const std::vector<std::string_view> clip = words(row.clip);
-        const bool blend2d = !row.blendParam2.empty();
-        const size_t stride = blend2d ? 3 : 2;
-        if (clip.size() == 1) {
-            state.points.push_back({std::string(clip[0]), 0.0f, 0.0f});
-        } else {
-            for (size_t i = 0; i + stride - 1 < clip.size(); i += stride) {
-                Point p{std::string(clip[i]), 0.0f, 0.0f};
-                if (number(clip[i + 1], p.at) && (!blend2d || number(clip[i + 2], p.at2))) state.points.push_back(std::move(p));
-                else warn(warnings, "row " + id + ": blend value for '" + std::string(clip[i]) + "' is not a number");
-            }
-            if (clip.size() % stride) warn(warnings, "row " + id + ": blend clip without " + (blend2d ? "x and y values" : "a value"));
-            if (!blend2d)
-                std::stable_sort(state.points.begin(), state.points.end(), [](const Point& x, const Point& y) { return x.at < y.at; });
-        }
-        const std::vector<std::string_view> ev = words(row.events);
-        for (size_t i = 0; i + 1 < ev.size(); i += 2) {
-            f32 at = 0.0f;
-            if (number(ev[i], at) && at >= 0.0f && at < 1.0f) state.events.emplace_back(at, std::string(ev[i + 1]));
-            else warn(warnings, "row " + id + ": event time '" + std::string(ev[i]) + "' must be 0 to below 1");
-        }
-        where[r] = {static_cast<u32>(s), static_cast<u32>(set.states.size())};
-        set.states.push_back(std::move(state));
-    }
-    // Transitions after all states exist (targets can be later rows)
-    for (u32 r = 0; r < table.size(); ++r) {
-        if (where[r].first == ~0u) continue;
-        Set& set = m_sets[where[r].first];
-        State& state = set.states[where[r].second];
-        std::string_view rest = table[r].transitions;
-        while (!rest.empty()) {
-            const size_t end = rest.find(';');
-            std::string_view item = rest.substr(0, end);
-            while (!item.empty() && (item.front() == ' ' || item.front() == '\t')) item.remove_prefix(1);
-            while (!item.empty() && (item.back() == ' ' || item.back() == '\t')) item.remove_suffix(1);
-            rest = end == std::string_view::npos ? std::string_view{} : rest.substr(end + 1);
-            const std::vector<std::string_view> w = words(item);
-            if (w.empty()) continue;
-            const std::string bad = "row " + table.id(r) + ": transition '" + std::string(item) + "'";
-            Transition t;
-            const auto target = std::find_if(set.states.begin(), set.states.end(), [&](const State& s) { return s.name == w[0]; });
-            if (target == set.states.end()) {
-                warn(warnings, bad + " goes to unknown state");
+        if (blendIndent && state && !blend2d)
+            std::stable_sort(state->points.begin(), state->points.end(), [](const Point& x, const Point& y) { return x.at < y.at; });
+        blendIndent = 0;
+        text::splitWords(line.text, w);
+        const std::string_view key = w[0];
+        if (line.indent == 0) {
+            if (key != "state" || w.size() != 2) {
+                r.error(line, "expected \"state <name>\"");
+                state = nullptr;
                 continue;
             }
-            t.target = static_cast<u32>(target - set.states.begin());
-            bool ok = w.size() >= 3 && (w[1] == "if" || w[1] == "on");
-            if (ok && w[1] == "on") {
-                ok = w.size() == 3;
-                t.trigger = std::string(w[2]);
-            } else if (ok) {
-                std::vector<std::string_view> part;
-                for (size_t i = 2; i <= w.size() && ok; ++i) {
-                    if (i == w.size() || w[i] == "and") {
-                        Cond c;
-                        ok = parseCond(part, c);
-                        t.conds.push_back(std::move(c));
-                        part.clear();
-                    } else {
-                        part.push_back(w[i]);
-                    }
-                }
+            for (const State& s : set.states)
+                if (s.name == w[1]) r.error(line, "state '" + std::string(w[1]) + "' is defined twice");
+            set.states.push_back({});
+            state = &set.states.back();
+            state->name = std::string(w[1]);
+            continue;
+        }
+        if (!state) {
+            r.error(line, "a line before the first state");
+            continue;
+        }
+        auto one = [&](const char* what) {
+            if (w.size() == 2) return true;
+            r.error(line, std::string("expected \"") + std::string(key) + " <" + what + ">\"");
+            return false;
+        };
+        f32 value = 0.0f;
+        if (key == "->") {
+            pending.push_back({static_cast<u32>(set.states.size() - 1), line.number, {w.begin() + 1, w.end()}});
+        } else if (key == "clip") {
+            if (one("clip")) state->points.assign(1, {std::string(w[1]), 0.0f, 0.0f});
+        } else if (key == "blend") {
+            if (w.size() < 2 || w.size() > 3) {
+                r.error(line, "expected \"blend <param>\" or \"blend <param x> <param y>\"");
+                continue;
             }
-            if (ok) state.transitions.push_back(std::move(t));
-            else warn(warnings, bad + " is not \"<state> if <cond>\" or \"<state> on <trigger>\"");
+            state->points.clear();
+            state->blendParam = std::string(w[1]);
+            state->blendParam2 = w.size() == 3 ? std::string(w[2]) : std::string();
+            blend2d = w.size() == 3;
+            blendIndent = line.indent;
+        } else if (key == "event") {
+            if (w.size() != 3 || !text::parseNumber(w[1], value) || value < 0.0f || value >= 1.0f)
+                r.error(line, "expected \"event <cycle fraction 0 to below 1> <reaction>\"");
+            else state->events.emplace_back(value, std::string(w[2]));
+        } else if (key == "loop") {
+            if (one("true|false")) {
+                if (w[1] == "true" || w[1] == "false") state->loop = w[1] == "true";
+                else r.error(line, "loop is true or false");
+            }
+        } else if (key == "speed" || key == "blendIn") {
+            if (!one("number")) continue;
+            if (!text::parseNumber(w[1], value)) r.error(line, std::string(key) + " is a number");
+            else if (key == "speed") state->speed = value;
+            else state->blendIn = std::max(0.0f, value);
+        } else if (key == "rootMotion") {
+            if (one("joint")) state->rootMotion = std::string(w[1]);
+        } else {
+            r.error(line, "unknown line \"" + std::string(line.text) + "\" (clip, blend, loop, speed, blendIn, rootMotion, event, ->)");
         }
     }
+    if (blendIndent && state && !blend2d)
+        std::stable_sort(state->points.begin(), state->points.end(), [](const Point& x, const Point& y) { return x.at < y.at; });
+    for (const State& s : set.states)
+        if (s.points.empty()) r.error(0, "state '" + s.name + "' has no clip");
+    for (const Pending& p : pending) {
+        State& from = set.states[p.state];
+        const std::vector<std::string_view>& tw = p.words;
+        if (tw.empty()) {
+            r.error(p.line, "expected \"-> <state> if <condition>\" or \"-> <state> on <trigger>\"");
+            continue;
+        }
+        const auto target = std::find_if(set.states.begin(), set.states.end(), [&](const State& s) { return s.name == tw[0]; });
+        if (target == set.states.end()) {
+            r.error(p.line, "transition to unknown state '" + std::string(tw[0]) + "'");
+            continue;
+        }
+        Transition t;
+        t.target = static_cast<u32>(target - set.states.begin());
+        bool ok = tw.size() >= 3 && (tw[1] == "if" || tw[1] == "on");
+        if (ok && tw[1] == "on") {
+            ok = tw.size() == 3;
+            t.trigger = std::string(tw[2]);
+        } else if (ok) {
+            std::vector<std::string_view> part;
+            for (size_t i = 2; i <= tw.size() && ok; ++i) {
+                if (i == tw.size() || tw[i] == "and") {
+                    Cond c;
+                    ok = parseCond(part, c);
+                    t.conds.push_back(std::move(c));
+                    part.clear();
+                } else {
+                    part.push_back(tw[i]);
+                }
+            }
+        }
+        if (ok) from.transitions.push_back(std::move(t));
+        else r.error(p.line, "expected \"-> <state> if <condition>\" or \"-> <state> on <trigger>\"");
+    }
+    const i32 existing = findSet(setName);
+    if (existing >= 0) m_sets[static_cast<u32>(existing)] = std::move(set);
+    else m_sets.push_back(std::move(set));
+    errors.insert(errors.end(), r.errors().begin(), r.errors().end());
+    return r.errors().empty();
 }
 
+namespace {
+unsigned long long filesSignature(const std::vector<AssetFile>& files) {
+    unsigned long long h = 1469598103934665603ull;
+    auto mix = [&](unsigned long long v) { h = (h ^ v) * 1099511628211ull; };
+    for (const AssetFile& f : files) {
+        for (char c : f.asset) mix(static_cast<unsigned char>(c));
+        mix(fileWriteTime(f.path));
+    }
+    return h;
+}
+} // namespace
+
 bool AnimStates::load() {
-    m_path = findAsset(std::string("assets/") + kAnimationTable);
-    m_time = m_path.empty() ? 0 : fileWriteTime(m_path);
-    sim::Table<AnimState> table;
-    if (!m_path.empty()) data::loadTable(table, kAnimationTable);
-    std::string warnings;
-    build(table, &warnings);
-    if (!warnings.empty()) MEALKIT_WARN("assets/%s: %s", kAnimationTable, warnings.c_str());
-    return !m_path.empty();
+    const std::vector<AssetFile> files = listAssetFiles(kAnimationFolder, ".anim");
+    m_signature = filesSignature(files);
+    m_sets.clear();
+    std::vector<std::string> errors;
+    for (const AssetFile& f : files) {
+        std::string source;
+        if (!readTextFile(f.path, source)) {
+            errors.push_back(f.asset + ": can't read");
+            continue;
+        }
+        parse(source, f.asset, fileStem(f.asset), errors);
+    }
+    for (const std::string& e : errors) MEALKIT_WARN("Animation: %s", e.c_str());
+    return !files.empty();
 }
 
 bool AnimStates::poll(f64 dt) {
     m_check -= dt;
     if (m_check > 0.0) return false;
     m_check = kTableCheckSeconds;
-    const std::string path = findAsset(std::string("assets/") + kAnimationTable);
-    const unsigned long long t = path.empty() ? 0 : fileWriteTime(path);
-    if (path == m_path && t == m_time) return false;
+    if (filesSignature(listAssetFiles(kAnimationFolder, ".anim")) == m_signature) return false;
     load();
-    MEALKIT_INFO("Animation: %u set(s) from %s", setCount(), path.empty() ? "(no animation.table)" : path.c_str());
+    MEALKIT_INFO("Animation: %u set(s) from assets/%s", setCount(), kAnimationFolder);
     return true;
 }
 

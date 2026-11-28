@@ -29,6 +29,9 @@ MEALKIT_STRUCT(IkChain) {
 };
 inline constexpr const char* kIkTable = "tables/ik.table"; // relative to assets
 
+// Engine tables shown in the editor [Tables] panel (IK chains; rows of the same shape, docs/DECISIONS.md 2026-11-28)
+const reflect::TableList& engineTables();
+
 // Chain with resolved joints
 struct IkJoints {
     i32 root = -1, mid = -1, tip = -1;

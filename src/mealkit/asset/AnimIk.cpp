@@ -260,4 +260,9 @@ Vec3 MotionWarp::apply(Vec3 delta) const {
     return {(delta.x * c + delta.z * s) * scale, delta.y, (-delta.x * s + delta.z * c) * scale};
 }
 
+const reflect::TableList& engineTables() {
+    static const reflect::TableList list{{&reflect::typeOf<IkChain>(), kIkTable, reflect::kTableView}};
+    return list;
+}
+
 } // namespace mealkit::asset

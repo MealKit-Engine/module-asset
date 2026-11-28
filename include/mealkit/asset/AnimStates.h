@@ -1,50 +1,42 @@
 #pragma once
 
 #include "mealkit/asset/Animation.h"
-#include "mealkit/core/Reflect.h"
-#include "mealkit/sim/Table.h"
+#include "mealkit/core/Types.h"
 
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
-// Animation state table (docs/ROADMAP.md stage 4 "Animation state table + animation events"): idle/run/jump/attack switching as data.
-// View-side only (like samplePose): the result never enters the simulation. No graph editor; edited in the [Tables] panel.
+// Animation states (docs/ROADMAP.md stage 4 "Animation state table + animation events"): idle/run/jump/attack switching as data.
+// View-side only (like samplePose): the result never enters the simulation. No graph editor; the files are text (asset browser opens them).
 //
-// assets/tables/animation.table, one row per state. Row id = "<set>.<state>" (set = character kind). The first row of a set is its entry state.
-//   row pawn.idle
-//   clip idle
-//   transitions move if speed > 0.5; wave on push
-//   row pawn.move
-//   clip idle 0 run 3              ← 1D blend: "clip value" pairs, blended by blendParam
-//   blendParam speed
-//   clip idle 0 0 walk 0 1 left -1 1   ← 2D blend space (blendParam2 set): "clip x y" triples, inverse-distance weights over (blendParam, blendParam2)
-//   blendParam2 turn
-//   rootMotion hips                ← root motion (visual offset): this joint's horizontal travel is taken out of the pose, see animRootDelta
-//   transitions idle if speed < 0.3
-//   events 0 Footstep 0.5 Footstep ← "cycle fraction (0..1) feedback row" pairs
-//   row pawn.wave
-//   clip wave
-//   loop false
-//   transitions idle if end
-// Transitions are checked in order, the first match wins: "<state> if <cond> [and <cond>...]" (cond: param > < >= <= == != number,
-// "param" (> 0.5), "!param" (< 0.5), "end" (non-looping clip finished)) or "<state> on <trigger>". Separated by ";".
+// assets/animation/<set>.anim ("@format anim 1"), one file per character kind (set = file name), source modules' animation/ folders too.
+// The first state is the entry state.
+//   state idle
+//     clip idle
+//     -> move if speed > 0.5        ← transitions, checked in order, the first match wins
+//     -> wave on push
+//   state move
+//     blend speed                   ← 1D blend over a parameter: one "clip value" line per clip, indented under it
+//       idle 0
+//       run 3
+//     rootMotion hips               ← root motion (visual offset): this joint's horizontal travel is taken out of the pose, see animRootDelta
+//     event 0.5 Footstep            ← at this cycle fraction (0..1), play this feedback reaction
+//     -> idle if speed < 0.3 and grounded
+//   state strafe
+//     blend speed turn              ← 2D blend space: "clip x y" lines, inverse-distance weights over (speed, turn)
+//       idle 0 0
+//       walk 0 1
+//   state wave
+//     clip wave
+//     loop false                    ← also speed <n>, blendIn <seconds>
+//     -> idle if end
+// Conditions: param > < >= <= == != number, "param" (> 0.5), "!param" (< 0.5), "end" (non-looping clip finished), joined by "and".
 // Parameters (speed, grounded, ...) and triggers are set by game view code every frame (AnimParams).
 namespace mealkit::asset {
 
-MEALKIT_STRUCT(AnimState) {
-    MEALKIT_FIELD(std::string, clip, {}, "Clip, 1D blend \"clip value clip value\" or 2D blend \"clip x y clip x y\"");
-    MEALKIT_FIELD(std::string, blendParam, {}, "Blend parameter (1D blend, x of a 2D blend space)");
-    MEALKIT_FIELD(std::string, blendParam2, {}, "Second blend parameter (y of a 2D blend space)");
-    MEALKIT_FIELD(std::string, rootMotion, {}, "Root joint whose horizontal travel becomes root motion (empty: none)");
-    MEALKIT_FIELD(bool, loop, true, "Loop");
-    MEALKIT_FIELD(f32, speed, 1.0f, "Playback speed");
-    MEALKIT_FIELD(f32, blendIn, 0.15f, "Blend time when entering (s)");
-    MEALKIT_FIELD(std::string, transitions, {}, "Transitions \"state if speed > 1; state on trigger\"");
-    MEALKIT_FIELD(std::string, events, {}, "Events \"cycle fraction feedback row\" pairs");
-};
-inline constexpr const char* kAnimationTable = "tables/animation.table"; // relative to assets
+inline constexpr const char* kAnimationFolder = "animation"; // kind folder under assets, files are <set>.anim
 
 // Values game view code gives the state table each frame. Triggers are consumed by the next updateAnim
 struct AnimParams {
@@ -86,18 +78,20 @@ public:
         f32 speed = 1.0f;
         f32 blendIn = 0.15f;
         std::vector<Transition> transitions;
-        std::vector<std::pair<f32, std::string>> events; // cycle fraction, feedback row
+        std::vector<std::pair<f32, std::string>> events; // cycle fraction, feedback reaction
     };
     struct Set {
         std::string name;
         std::vector<State> states;
     };
 
-    // Parses rows (warnings: unknown target states, bad conditions)
-    void build(const sim::Table<AnimState>& table, std::string* warnings = nullptr);
-    // Reads assets/tables/animation.table (returns false if missing: no sets)
+    // Parses one .anim file's text as set `setName` (replaces a set of that name). Problems go to errors as "path(line): message";
+    // a state or transition with a problem is left out. Returns false if there were problems
+    bool parse(std::string_view source, const std::string& path, const std::string& setName, std::vector<std::string>& errors);
+    void clear() { m_sets.clear(); }
+    // Reads every assets/animation/*.anim (and source modules' ones; returns false if there are none: no sets)
     bool load();
-    // Rereads the table when the file changed (checked every 0.25 s of dt). True if reloaded
+    // Rereads the files when one changed, appeared or went away (checked every 0.25 s of dt). True if reloaded
     bool poll(f64 dt);
 
     i32 findSet(std::string_view name) const; // -1 if missing
@@ -106,8 +100,7 @@ public:
 
 private:
     std::vector<Set> m_sets;
-    std::string m_path;
-    unsigned long long m_time = 0;
+    unsigned long long m_signature = 0; // file names and times of the last load
     f64 m_check = 0.0;
 };
 

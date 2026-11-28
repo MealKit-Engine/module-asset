@@ -3,7 +3,7 @@
 #include "mealkit/asset/Animation.h"
 #include "mealkit/asset/Cooked.h"
 #include "mealkit/core/Log.h"
-#include "mealkit/data/Tables.h"
+#include "mealkit/core/TextFormat.h"
 #include "mealkit/platform/Paths.h"
 
 #if MEALKIT_ASSET_IMPORT
@@ -22,11 +22,6 @@ namespace {
 constexpr f64 kTableCheckSeconds = 0.25;
 constexpr f32 kRadToDeg = 57.2957795f; // unit conversion
 
-void warn(std::string* warnings, const std::string& text) {
-    if (!warnings) return;
-    if (!warnings->empty()) *warnings += "; ";
-    *warnings += text;
-}
 
 #if MEALKIT_ASSET_IMPORT
 // Rotation part of a column-major glTF matrix (scale removed) → quaternion
@@ -196,74 +191,102 @@ CameraKey sampleCamera(const CameraClip& clip, f32 seconds) {
     return {lerp(ka.position, kb.position, u), nlerp(ka.rotation, kb.rotation, u), lerp(ka.fovDegrees, kb.fovDegrees, u)};
 }
 
-void Cutscenes::build(const sim::Table<CutsceneRow>& table, std::string* warnings) {
-    m_cutscenes.clear();
-    for (u32 i = 0; i < table.size(); ++i) {
-        Cutscene c;
-        c.name = table.id(i);
-        c.row = table[i];
-        // events: "seconds row seconds row ..."
-        std::vector<std::string> words;
-        for (size_t p = 0; p < c.row.events.size();) {
-            while (p < c.row.events.size() && c.row.events[p] == ' ') ++p;
-            const size_t start = p;
-            while (p < c.row.events.size() && c.row.events[p] != ' ') ++p;
-            if (p > start) words.push_back(c.row.events.substr(start, p - start));
+bool Cutscenes::parse(std::string_view source, const std::string& path, const std::string& name, std::vector<std::string>& errors) {
+    text::LineReader r(source, text::kCutscene, path);
+    Cutscene c;
+    c.name = name;
+    reflect::TextFields fields;
+    std::vector<u32> fieldLines;
+    text::Line line;
+    while (r.next(line)) {
+        std::string_view rest;
+        const std::string_view key = text::firstWord(line.text, rest);
+        if (line.indent != 0) r.error(line, "unexpected indentation");
+        if (key == "event") {
+            std::string_view reaction;
+            const std::string_view at = text::firstWord(rest, reaction);
+            f32 seconds = 0.0f;
+            if (!text::parseNumber(at, seconds) || seconds < 0.0f || reaction.empty() || reaction.find(' ') != std::string_view::npos)
+                r.error(line, "expected \"event <seconds> <reaction>\"");
+            else c.events.emplace_back(seconds, std::string(reaction));
+            continue;
         }
-        if (words.size() % 2) warn(warnings, c.name + ": events need \"seconds row\" pairs");
-        for (size_t w = 0; w + 1 < words.size(); w += 2) {
-            f32 at = 0.0f;
-            char* end = nullptr; // strtof: Apple's libc++ has no float std::from_chars
-            at = std::strtof(words[w].c_str(), &end);
-            if (end == words[w].c_str()) {
-                warn(warnings, c.name + ": bad event time '" + words[w] + "'");
-                continue;
-            }
-            c.events.emplace_back(at, words[w + 1]);
-        }
-        std::stable_sort(c.events.begin(), c.events.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-        std::string path = c.row.file.empty() ? std::string() : findAssetFile(c.row.file);
-        if (path.empty() && !c.row.file.empty()) path = findAssetFile(c.row.file + kCookedCameraSuffix);
-        std::vector<CameraClip> clips;
-        std::string error;
-        if (path.empty())
-            warn(warnings, c.name + ": file '" + c.row.file + "' not found");
-        else if (!loadCameraClips(path, clips, error))
-            warn(warnings, c.name + ": " + c.row.file + ": " + error);
+        fields.emplace_back(std::string(key), std::string(rest));
+        fieldLines.push_back(line.number);
+    }
+    for (size_t i = 0; i < fields.size(); ++i)
+        if (!reflect::setFromText(reflect::typeOf<CutsceneSettings>(), &c.settings, fields[i].first, fields[i].second))
+            r.error(fieldLines[i], "unknown line or bad value \"" + fields[i].first + " " + fields[i].second +
+                                       "\" (file, clip, blockInput, blendIn, blendOut, event)");
+    std::stable_sort(c.events.begin(), c.events.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    const CutsceneSettings& s = c.settings;
+    if (s.file.empty()) r.error(0, "no \"file <glTF with a camera>\" line");
+    std::string file = s.file.empty() ? std::string() : findAssetFile(s.file);
+    if (file.empty() && !s.file.empty()) file = findAssetFile(s.file + kCookedCameraSuffix);
+    std::vector<CameraClip> clips;
+    std::string error;
+    if (!s.file.empty()) {
+        if (file.empty()) r.error(0, "file '" + s.file + "' not found");
+        else if (!loadCameraClips(file, clips, error)) r.error(0, s.file + ": " + error);
         else {
             const CameraClip* pick = &clips[0];
-            if (!c.row.clip.empty()) {
+            if (!s.clip.empty()) {
                 pick = nullptr;
                 for (const CameraClip& clip : clips)
-                    if (clip.name == c.row.clip) pick = &clip;
-                if (!pick) warn(warnings, c.name + ": no animation '" + c.row.clip + "' in " + c.row.file);
+                    if (clip.name == s.clip) pick = &clip;
+                if (!pick) r.error(0, "no animation '" + s.clip + "' in " + s.file);
             }
             if (pick) c.clip = std::make_shared<const CameraClip>(*pick);
         }
-        m_cutscenes.push_back(std::move(c));
     }
+    bool replaced = false;
+    for (Cutscene& old : m_cutscenes)
+        if (old.name == name) {
+            old = std::move(c);
+            replaced = true;
+            break;
+        }
+    if (!replaced) m_cutscenes.push_back(std::move(c));
+    errors.insert(errors.end(), r.errors().begin(), r.errors().end());
+    return r.errors().empty();
 }
 
+namespace {
+unsigned long long filesSignature(const std::vector<AssetFile>& files) {
+    unsigned long long h = 1469598103934665603ull;
+    auto mix = [&](unsigned long long v) { h = (h ^ v) * 1099511628211ull; };
+    for (const AssetFile& f : files) {
+        for (char ch : f.asset) mix(static_cast<unsigned char>(ch));
+        mix(fileWriteTime(f.path));
+    }
+    return h;
+}
+} // namespace
+
 bool Cutscenes::load() {
-    m_path = findAsset(std::string("assets/") + kCutsceneTable);
-    m_time = m_path.empty() ? 0 : fileWriteTime(m_path);
-    sim::Table<CutsceneRow> table;
-    if (!m_path.empty()) data::loadTable(table, kCutsceneTable);
-    std::string warnings;
-    build(table, &warnings);
-    if (!warnings.empty()) MEALKIT_WARN("assets/%s: %s", kCutsceneTable, warnings.c_str());
-    return !m_path.empty();
+    const std::vector<AssetFile> files = listAssetFiles(kCutsceneFolder, ".cutscene");
+    m_signature = filesSignature(files);
+    m_cutscenes.clear();
+    std::vector<std::string> errors;
+    for (const AssetFile& f : files) {
+        std::string source;
+        if (!readTextFile(f.path, source)) {
+            errors.push_back(f.asset + ": can't read");
+            continue;
+        }
+        parse(source, f.asset, fileStem(f.asset), errors);
+    }
+    for (const std::string& e : errors) MEALKIT_WARN("Cutscenes: %s", e.c_str());
+    return !files.empty();
 }
 
 bool Cutscenes::poll(f64 dt) {
     m_check -= dt;
     if (m_check > 0.0) return false;
     m_check = kTableCheckSeconds;
-    const std::string path = findAsset(std::string("assets/") + kCutsceneTable);
-    const unsigned long long t = path.empty() ? 0 : fileWriteTime(path);
-    if (path == m_path && t == m_time) return false;
+    if (filesSignature(listAssetFiles(kCutsceneFolder, ".cutscene")) == m_signature) return false;
     load();
-    MEALKIT_INFO("Cutscenes: %u from %s", count(), path.empty() ? "(no cutscenes.table)" : path.c_str());
+    MEALKIT_INFO("Cutscenes: %u from assets/%s", count(), kCutsceneFolder);
     return true;
 }
 
