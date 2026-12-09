@@ -323,7 +323,6 @@ void warnUnsupported(const std::string& path, const cgltf_material& m, std::vect
     if (m.has_anisotropy) warn("anisotropy");
     if (m.has_specular || m.has_ior) warn("specular / IOR");
     if (m.unlit) warn("KHR_materials_unlit");
-    if (m.alpha_mode == cgltf_alpha_mode_blend) warn("alpha blend (drawn opaque; use alpha clip)");
     if (m.double_sided) warn("double sided (back faces are culled)");
     if (m.occlusion_texture.texture) warn("occlusion texture");
     const cgltf_texture_view* views[] = {&m.pbr_metallic_roughness.base_color_texture,
@@ -523,6 +522,7 @@ bool importModel(const std::string& path, CookedModel& model, TextureCompressor 
                 md.normalTexture = texture(m->normal_texture, TextureUsage::Normal);
                 md.normalScale = m->normal_texture.scale;
                 if (m->alpha_mode == cgltf_alpha_mode_mask) md.alphaCutoff = std::max(m->alpha_cutoff, 1e-3f);
+                if (m->alpha_mode == cgltf_alpha_mode_blend) md.features |= kMaterialBlend;
                 std::vector<std::string> problems; // style preset material features (Blender custom properties → extras)
                 applyMaterialExtras(m->extras.data, md, problems);
                 for (const std::string& p : problems) {
