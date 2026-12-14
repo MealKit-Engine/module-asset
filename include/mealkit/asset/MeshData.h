@@ -63,6 +63,12 @@ inline constexpr u32 kMaterialRim = 4u;      // rim light: edges get brighter
 inline constexpr u32 kMaterialDissolve = 8u; // dissolve: disappears by the instance's dissolve progress (instanceDissolve)
 inline constexpr u32 kMaterialDoubleSided = 32u; // set by glTF doubleSided: back faces are drawn with a flipped normal
 inline constexpr u32 kMaterialBlend = 16u;   // translucent magic: set by glTF alphaMode BLEND; drawn last, back to front, emissive glows, no shadow (static meshes)
+// Layered terrain (terrain objects only, asset/Terrain.h): the four texture slots are four layers (RGB albedo, A height) blended by the
+// vertex color weights (splat map), slope and height rules and the layers' heights, with world-space UVs
+inline constexpr u32 kMaterialTerrain = 64u;
+// No collision: physics mesh collision (Model::collisionTriangles) leaves this material's triangles out: thatch eaves, leaves, ropes,
+// cloth. Extras key "mealkit_noCollide" (any number but 0). Nothing to do with drawing
+inline constexpr u32 kMaterialNoCollide = 128u;
 
 struct MaterialData {
     f32 baseColor[4] = {1, 1, 1, 1}; // linear
@@ -84,6 +90,11 @@ struct MaterialData {
     f32 rimColor[3] = {1, 1, 1};
     f32 dissolveEdge = 0.05f; // glowing width of the disappearing edge (in progress units 0..1)
     f32 dissolveColor[3] = {4.0f, 1.6f, 0.4f}; // edge emission (linear, brighter above 1)
+    // kMaterialTerrain only, per layer 0..3 (the textures are the baseColor, normal, metallicRoughness and emissive slots)
+    f32 terrainTiling[4] = {4.0f, 4.0f, 4.0f, 4.0f};      // meters per texture repeat
+    f32 terrainRoughness[4] = {0.9f, 0.9f, 0.35f, 0.85f};
+    f32 terrainRules[4] = {0.35f, -1000.0f, 0.6f, 0.06f}; // rock slope start (1 - normal y) → layer 3, wet height (world y) → layer 2,
+                                                          // wet band (m), bump height (m)
 };
 
 // What the importer knows about a material besides what is drawn (cooked with the model, shown on the [Materials] page of [Look Dev])

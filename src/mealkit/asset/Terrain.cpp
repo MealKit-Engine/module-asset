@@ -169,7 +169,57 @@ u32 terrainLod(f32 distance, f32 chunkWidth) {
     return widths < 2.5f ? 0u : widths < 5.0f ? 1u : 2u;
 }
 
-void buildTerrainChunk(const Heightmap& map, Vec3 size, u32 cx, u32 cz, u32 lod, MeshData& out) {
+bool decodeSplatmap(const u8* png, size_t bytes, Splatmap& out, std::string& error) {
+    int w = 0, h = 0, channels = 0;
+    stbi_uc* pixels = stbi_load_from_memory(png, static_cast<int>(bytes), &w, &h, &channels, 4);
+    if (!pixels) {
+        error = std::string("not a readable PNG (") + stbi_failure_reason() + ")";
+        return false;
+    }
+    if (w != h || w < 2) {
+        stbi_image_free(pixels);
+        error = "splat map must be square (" + std::to_string(w) + "x" + std::to_string(h) + ")";
+        return false;
+    }
+    out.size = static_cast<u32>(w);
+    out.texels.resize(static_cast<size_t>(w) * h);
+    for (int z = 0; z < h; ++z) // image top row = +z edge
+        std::memcpy(&out.texels[static_cast<size_t>(z) * w], pixels + static_cast<size_t>(h - 1 - z) * w * 4, static_cast<size_t>(w) * 4);
+    stbi_image_free(pixels);
+    return true;
+}
+
+bool loadSplatmap(const std::string& file, Splatmap& out, std::string& error) {
+    FILE* f = openFile(file, "rb");
+    if (!f) return error = "cannot open " + file, false;
+    std::vector<u8> bytes;
+    fseek(f, 0, SEEK_END);
+    bytes.resize(static_cast<size_t>(std::max(0L, ftell(f))));
+    fseek(f, 0, SEEK_SET);
+    const size_t got = bytes.empty() ? 0 : fread(bytes.data(), 1, bytes.size(), f);
+    fclose(f);
+    if (got != bytes.size()) return error = "cannot read " + file, false;
+    return decodeSplatmap(bytes.data(), bytes.size(), out, error);
+}
+
+u32 sampleSplatmap(const Splatmap& map, f32 u, f32 v) {
+    if (!map.valid()) return 0x000000FFu;
+    const f32 last = static_cast<f32>(map.size - 1);
+    const f32 fx = std::clamp(u, 0.0f, 1.0f) * last, fz = std::clamp(v, 0.0f, 1.0f) * last;
+    const u32 x0 = static_cast<u32>(fx), z0 = static_cast<u32>(fz);
+    const u32 x1 = std::min(x0 + 1, map.size - 1), z1 = std::min(z0 + 1, map.size - 1);
+    const f32 tx = fx - static_cast<f32>(x0), tz = fz - static_cast<f32>(z0);
+    auto at = [&](u32 x, u32 z, int c) { return static_cast<f32>((map.texels[static_cast<size_t>(z) * map.size + x] >> (c * 8)) & 0xFFu); };
+    u32 out = 0;
+    for (int c = 0; c < 4; ++c) {
+        const f32 a = at(x0, z0, c) + (at(x1, z0, c) - at(x0, z0, c)) * tx;
+        const f32 b = at(x0, z1, c) + (at(x1, z1, c) - at(x0, z1, c)) * tx;
+        out |= static_cast<u32>(std::lround(std::clamp(a + (b - a) * tz, 0.0f, 255.0f))) << (c * 8);
+    }
+    return out;
+}
+
+void buildTerrainChunk(const Heightmap& map, Vec3 size, u32 cx, u32 cz, u32 lod, MeshData& out, const Splatmap* splat, u16 material) {
     out.vertices.clear();
     out.indices.clear();
     out.skin.clear();
@@ -195,6 +245,10 @@ void buildTerrainChunk(const Heightmap& map, Vec3 size, u32 cx, u32 cz, u32 lod,
         v.position = {g.origin.x + static_cast<f32>(x) * g.dx, g.origin.y + h(x, z) - drop, g.origin.z + static_cast<f32>(z) * g.dz};
         v.normal = n;
         v.uv = packHalf2(static_cast<f32>(x) * uvScale, static_cast<f32>(z) * uvScale);
+        if (splat && splat->valid()) {
+            v.color = sampleSplatmap(*splat, static_cast<f32>(x) * uvScale, static_cast<f32>(z) * uvScale);
+            v.material = material;
+        }
         out.vertices.push_back(v);
     };
     const u32 w = static_cast<u32>(xs.size());

@@ -34,12 +34,27 @@ bool terrainHeightAt(const Heightmap& map, Vec3 center, Vec3 size, f32 x, f32 z,
 // First hit of a ray (dir normalized) with the surface: distance, or -1 if none within maxDistance (editor picking)
 f32 raycastTerrain(const Heightmap& map, Vec3 center, Vec3 size, Vec3 origin, Vec3 dir, f32 maxDistance);
 
+// ---------------------------------------------------------------- View: layer weights (splat map)
+// RGBA8 PNG over the same box (view only, not in the content hash): R, G, B, A = weights of terrain layers 0..3 (TerrainFields::layers).
+// Like the heightmap, the image's top row is the +z edge. Any square size; sampled bilinearly at each vertex
+struct Splatmap {
+    u32 size = 0;
+    std::vector<u32> texels; // grid order like Heightmap (z = 0 at the -z edge), RGBA8 little endian (R in the low byte)
+    bool valid() const { return size >= 2 && texels.size() == static_cast<size_t>(size) * size; }
+};
+bool decodeSplatmap(const u8* png, size_t bytes, Splatmap& out, std::string& error);
+bool loadSplatmap(const std::string& file, Splatmap& out, std::string& error);
+// Weights at u, v in 0..1 over the box (u along +x, v along +z), bilinear, packed RGBA8
+u32 sampleSplatmap(const Splatmap& map, f32 u, f32 v);
+
 // ---------------------------------------------------------------- View: chunk meshes
 inline constexpr u32 kTerrainChunkCells = 32; // cells per chunk side at LOD 0
 inline constexpr u32 kTerrainLods = 3;        // LOD n skips 2^n samples
 u32 terrainChunks(const Heightmap& map);      // chunks per side
-// One chunk's mesh, vertices relative to the box center (instance at the center, scale 1), with skirts that hide cracks between LODs
-void buildTerrainChunk(const Heightmap& map, Vec3 size, u32 cx, u32 cz, u32 lod, MeshData& out);
+// One chunk's mesh, vertices relative to the box center (instance at the center, scale 1), with skirts that hide cracks between LODs.
+// With a splat map the vertex colors are its weights and every vertex uses `material` (a kMaterialTerrain material)
+void buildTerrainChunk(const Heightmap& map, Vec3 size, u32 cx, u32 cz, u32 lod, MeshData& out, const Splatmap* splat = nullptr,
+                       u16 material = 0);
 // LOD by distance from the camera to the chunk center (in chunk widths)
 u32 terrainLod(f32 distance, f32 chunkWidth);
 

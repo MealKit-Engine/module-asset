@@ -4,28 +4,24 @@
 
 #include <string>
 
-// Asset budgets (docs/ROADMAP.md stage 2 "Asset budget warnings", docs/CODING_MODEL.md "Model budget kinds"). Model kind is decided by folder:
+// Model kinds (docs/CODING_MODEL.md "Model kinds"). Model kind is decided by folder:
 //   assets/models/characters/... = character, models/environment/... = environment, anything else = prop
-// Limits are in mealkit.project (budget<kind><item>), defaults in the table below (based on min-spec integrated graphics, tuned by benchmark).
-// Exceeding them warns on load, and the editor inspector and Blender add-on show the same values. Unrelated to the simulation.
+// Per-kind draw settings are in mealkit.project (cull<Kind>Size), defaults in the table below. Unrelated to the simulation.
+// (Per-kind triangle/texture/bone/material limits and their load warnings were removed 2026-12-14: graphics settings decide the real cost.)
 namespace mealkit::asset {
 
 enum class ModelKind : u8 { Character, Prop, Environment, Count };
 inline constexpr u32 kModelKindCount = static_cast<u32>(ModelKind::Count);
 
-struct ModelBudget {
-    u32 triangles = 0;   // LOD 0
-    u32 textureSize = 0; // longest side (pixels)
-    u32 bones = 0;
-    u32 materials = 0;
-    // Not a load warning: instances smaller on screen than this (bounding radius / distance, the LOD measure) aren't drawn. 0 = always drawn
+struct ModelKindSettings {
+    // Instances smaller on screen than this (bounding radius / distance, the LOD measure) aren't drawn. 0 = always drawn
     f32 cullSize = 0.0f;
 };
 
-inline constexpr ModelBudget kDefaultBudgets[kModelKindCount] = {
-    {15000, 2048, 64, 4}, // character
-    {3000, 1024, 0, 2, 0.004f}, // prop (0.004 = about 2.5 px radius at 720p)
-    {20000, 2048, 0, 4},  // environment
+inline constexpr ModelKindSettings kDefaultKindSettings[kModelKindCount] = {
+    {0.0f},   // character
+    {0.004f}, // prop (0.004 = about 2.5 px radius at 720p)
+    {0.0f},   // environment
 };
 
 // Folder name = kind name ("characters", "props", "environment")

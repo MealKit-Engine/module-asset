@@ -38,6 +38,7 @@ struct MaterialInfo {
     std::vector<std::string> meshes;   // glTF mesh names using it
     std::vector<std::string> ignored;  // what loading ignored (English)
     u32 gpuIndex = 0;                  // the renderer's material table index (vertex material of the lods; 0 without a renderer)
+    u32 gpuTextures[4] = {kNoTexture, kNoTexture, kNoTexture, kNoTexture}; // renderer texture indices of the four slots (terrain layers)
 };
 
 struct Model {
@@ -48,8 +49,13 @@ struct Model {
     u32 triangles[kMaxLods] = {};
     Vec3 boundsMin, boundsMax;    // model space (MealKit coordinates: left-handed, y up)
     std::vector<Vec3> hullPoints; // for the physics convex hull
+    // Full-detail triangles for physics mesh collision (physics::PhysicsWorld::createMesh): 3 corners each, model space, outward winding
+    // (cross(b - a, c - a) points out). Canonical order (each triangle starts at its smallest corner, triangles sorted), so the same file
+    // gives the same list whatever order the cooker's optimizer left them in. Leaves out kMaterialNoCollide materials, has kMaterialDoubleSided
+    // ones both ways round. Empty for skinned models
+    std::vector<Vec3> collisionTriangles;
     u64 fileHash = 0;             // hash of the original file content (for multiplayer checks)
-    // Asset budget (asset/Budget.h): kind from the path's folder, usage counted on load. Exceeded items go in budgetProblems (empty = within budget)
+    // Model kind (asset/Budget.h) from the path's folder; counts below are shown in the editor's asset inspector
     ModelKind kind = ModelKind::Prop;
     u32 materials = 0;
     std::vector<MaterialInfo> materialInfo; // one per glTF material, in file order
@@ -60,7 +66,6 @@ struct Model {
     bool skinned() const { return skeleton.valid(); }
     u32 textureSize = 0; // longest side of the largest texture (when there is a renderer)
     u32 textures = 0;
-    std::vector<std::string> budgetProblems;
 };
 
 // Heightmap of a terrain object (asset/Terrain.h) + its view chunk meshes (kTerrainLods per chunk, built on first draw and after edits)
@@ -73,10 +78,13 @@ struct Terrain {
     u32 chunks = 0;                     // per side
     std::vector<MeshId> meshes; // (cz * chunks + cx) * kTerrainLods + lod, kNoMesh until built
     std::vector<u8> stale;              // per chunk: rebuild before drawing
+    // Look (scene::TerrainFields layers/splatmap/..., ModelCache::applyTerrainLook): layer weights and the kMaterialTerrain material
+    Splatmap splat;
+    unsigned long long splatTime = 0;
+    u32 material = 0;  // renderer material (0 = none: one color)
+    u64 lookHash = 0;  // fields + files the look was built from
 };
 
-// Items where the model exceeds its kind's budget ("15200 triangles (budget 15000)"). English (log/inspector)
-std::vector<std::string> budgetProblems(const Model& model, const ModelBudget& budget);
 
 // Schema (JSON) telling external tools the supported model range. Read by the Blender add-on (tools/blender-addon/mealkit/schema.json),
 // and the asset_schema unit test checks that file matches this (so the engine and add-on don't drift). Update together when loading changes
@@ -114,9 +122,9 @@ public:
     // Old GPU meshes aren't deleted (the renderer has no mesh deletion; they only pile up during development)
     std::vector<std::string> reloadChanged();
 
-    // Per-kind budgets (mealkit.project, game::modelBudgets). Already loaded models are rechecked too
-    void setBudgets(const ModelBudget (&budgets)[kModelKindCount]);
-    const ModelBudget& budget(ModelKind kind) const { return m_budgets[static_cast<u32>(kind)]; }
+    // Per-kind draw settings (mealkit.project, game::modelKindSettings)
+    void setKindSettings(const ModelKindSettings (&settings)[kModelKindCount]);
+    const ModelKindSettings& kindSettings(ModelKind kind) const { return m_kinds[static_cast<u32>(kind)]; }
 
     // Picks the LOD by on-screen size. kNoMesh below the kind's cullSize (DrawList::add skips it)
     MeshId pickLod(const Model& model, Vec3 cameraPos, Vec3 position, Vec3 scale) const;
@@ -127,6 +135,9 @@ public:
     // Builds the terrain's stale chunk meshes for this box size (first use, edits, a new size). false without a GPU or heightmap.
     // render::addTerrain calls it outside a frame and then draws terrain.meshes
     bool buildTerrainMeshes(Terrain& terrain, Vec3 size);
+    // Applies a terrain object's look fields (layers model, splat map, tiling, rules): makes or updates its kMaterialTerrain material and
+    // marks the chunks stale when the weights or the material change. Cheap when nothing changed (render::addTerrain calls it every draw)
+    void applyTerrainLook(Terrain& terrain, const scene::TerrainFields& look);
 
     // Scatter layer instances (.scatter relative to assets): loaded on first request; a missing file is an empty layer (painted in MkRender)
     struct ScatterEntry {
@@ -156,8 +167,7 @@ private:
     MeshId m_box = 0xFFFFFFFFu;
     std::unordered_map<std::string, std::unique_ptr<Model>> m_models;
     std::unordered_map<std::string, unsigned long long> m_fileTimes;
-    ModelBudget m_budgets[kModelKindCount] = {kDefaultBudgets[0], kDefaultBudgets[1], kDefaultBudgets[2]};
-    void checkBudget(Model& model) const; // file time at load (reloadChanged)
+    ModelKindSettings m_kinds[kModelKindCount] = {kDefaultKindSettings[0], kDefaultKindSettings[1], kDefaultKindSettings[2]};
 };
 
 } // namespace mealkit::asset

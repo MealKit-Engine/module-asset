@@ -29,16 +29,47 @@ std::string ModelCache::resolve(const std::string& path) {
 }
 
 namespace {
-// Schema budget kinds: folder, mealkit.project key prefix, default limits (the add-on uses these if the project file has no values)
-std::string budgetsJson() {
+// Physics mesh triangles from a mesh (Model::collisionTriangles): kMaterialNoCollide and degenerate ones dropped, kMaterialDoubleSided
+// ones added both ways round, each rotated to start at its smallest corner
+// (winding kept), then sorted
+bool lessPoint(const Vec3& a, const Vec3& b) { return a.x != b.x ? a.x < b.x : a.y != b.y ? a.y < b.y : a.z < b.z; }
+
+void collisionTriangles(const MeshData& mesh, const std::vector<MaterialData>& materials, std::vector<Vec3>& out) {
+    struct Tri {
+        Vec3 p[3];
+    };
+    std::vector<Tri> tris;
+    tris.reserve(mesh.indices.size() / 3);
+    for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
+        Tri t{{mesh.vertices[mesh.indices[i]].position, mesh.vertices[mesh.indices[i + 1]].position,
+               mesh.vertices[mesh.indices[i + 2]].position}};
+        const u16 material = mesh.vertices[mesh.indices[i]].material;
+        if (material < materials.size() && (materials[material].features & kMaterialNoCollide)) continue;
+        if (lengthSq(cross(t.p[1] - t.p[0], t.p[2] - t.p[0])) <= 1e-12f) continue; // no area
+        const auto add = [&](const Tri& u) {
+            const int first = lessPoint(u.p[1], u.p[0]) ? (lessPoint(u.p[2], u.p[1]) ? 2 : 1) : (lessPoint(u.p[2], u.p[0]) ? 2 : 0);
+            tris.push_back({{u.p[first], u.p[(first + 1) % 3], u.p[(first + 2) % 3]}});
+        };
+        add(t);
+        // Physics triangles are one-sided: a double-sided card (glass pane, plank) stops bodies from both sides
+        if (material < materials.size() && (materials[material].features & kMaterialDoubleSided)) add({{t.p[0], t.p[2], t.p[1]}});
+    }
+    std::sort(tris.begin(), tris.end(), [](const Tri& a, const Tri& b) {
+        for (int k = 0; k < 3; ++k)
+            if (lessPoint(a.p[k], b.p[k]) || lessPoint(b.p[k], a.p[k])) return lessPoint(a.p[k], b.p[k]);
+        return false;
+    });
+    out.clear();
+    out.reserve(tris.size() * 3);
+    for (const Tri& t : tris) out.insert(out.end(), std::begin(t.p), std::end(t.p));
+}
+
+// Schema model kinds: the folders under assets/models/ (the add-on reports the kind of the export path)
+std::string kindsJson() {
     std::string s;
-    const char* keys[kModelKindCount] = {"budgetCharacters", "budgetProps", "budgetEnvironment"};
     for (u32 k = 0; k < kModelKindCount; ++k) {
-        const ModelBudget& b = kDefaultBudgets[k];
         if (k) s += ",";
-        s += "\n      {\"folder\": \"" + std::string(modelKindFolder(static_cast<ModelKind>(k))) + "\", \"key\": \"" + keys[k] +
-             "\", \"triangles\": " + std::to_string(b.triangles) + ", \"textureSize\": " + std::to_string(b.textureSize) +
-             ", \"bones\": " + std::to_string(b.bones) + ", \"materials\": " + std::to_string(b.materials) + "}";
+        s += "\n      {\"folder\": \"" + std::string(modelKindFolder(static_cast<ModelKind>(k))) + "\"}";
     }
     return s + "\n    ";
 }
@@ -192,8 +223,8 @@ std::string modelSchemaJson() {
     "animation": true
   },
   "materialFeatures": [)" + featuresJson() + R"(],
-  "budgets": {
-    "kinds": [)" + budgetsJson() + R"(],
+  "modelKinds": {
+    "kinds": [)" + kindsJson() + R"(],
     "otherFolders": "props"
   }
 }
@@ -206,6 +237,11 @@ void applyMaterialExtras(const char* json, MaterialData& material, std::vector<s
     for (const ExtraValue& v : parseExtras(json)) {
         if (v.key.rfind("mealkit_", 0) != 0) continue;
         const std::string name = v.key.substr(8);
+        if (name == "noCollide") { // a flag, not a drawn feature
+            if (v.numbers.size() != 1) problems.push_back("'" + v.key + "' needs a number (ignored)");
+            else if (v.numbers[0] != 0.0f) material.features |= kMaterialNoCollide;
+            continue;
+        }
         const FeatureKey* key = nullptr;
         for (const FeatureKey& k : kFeatureKeys)
             if (name == k.key) key = &k;
@@ -308,6 +344,7 @@ bool ModelCache::load(const std::string& path, Model& out) {
     model.boundsMin = cooked.boundsMin;
     model.boundsMax = cooked.boundsMax;
     model.hullPoints = std::move(cooked.hullPoints);
+    if (!cooked.skeleton.valid() && !cooked.lods.empty()) collisionTriangles(cooked.lods[0], cooked.materials, model.collisionTriangles);
     model.bones = cooked.bones;
     model.skeleton = std::move(cooked.skeleton);
     model.clips = std::move(cooked.clips);
@@ -342,6 +379,7 @@ bool ModelCache::load(const std::string& path, Model& out) {
             if (slots[s] < cooked.textures.size())
                 info.textures[s] = {true, cooked.textures[slots[s]].width, cooked.textures[slots[s]].height, cooked.textures[slots[s]].format};
         info.gpuIndex = remap[i];
+        for (int s = 0; s < 4; ++s) info.gpuTextures[s] = slots[s] < textureIds.size() ? textureIds[slots[s]] : kNoTexture;
         model.materialInfo.push_back(std::move(info));
     }
     std::vector<MeshData>& lods = cooked.lods;
@@ -360,33 +398,12 @@ bool ModelCache::load(const std::string& path, Model& out) {
     else
         MEALKIT_INFO("Model %s: %u triangles, %u LOD(s)%s", path.c_str(), model.triangles[0], model.lodCount,
                      model.lodCount > 1 ? "" : " (too simple to reduce)");
-    checkBudget(model);
     out = std::move(model);
     return true;
 }
 
-std::vector<std::string> budgetProblems(const Model& model, const ModelBudget& budget) {
-    std::vector<std::string> out;
-    const auto over = [&](u32 used, u32 limit, const char* what) {
-        if (used > limit) out.push_back(std::to_string(used) + " " + what + " (budget " + std::to_string(limit) + ")");
-    };
-    over(model.triangles[0], budget.triangles, "triangles");
-    over(model.materials, budget.materials, "materials");
-    over(model.bones, budget.bones, "bones");
-    over(model.textureSize, budget.textureSize, "px texture");
-    return out;
-}
-
-void ModelCache::checkBudget(Model& model) const {
-    model.budgetProblems = budgetProblems(model, budget(model.kind));
-    for (const std::string& p : model.budgetProblems)
-        MEALKIT_WARN("Model %s is over the %s budget: %s", model.path.c_str(), modelKindFolder(model.kind), p.c_str());
-}
-
-void ModelCache::setBudgets(const ModelBudget (&budgets)[kModelKindCount]) {
-    std::copy(std::begin(budgets), std::end(budgets), std::begin(m_budgets));
-    for (auto& [path, model] : m_models)
-        if (model->valid) checkBudget(*model);
+void ModelCache::setKindSettings(const ModelKindSettings (&settings)[kModelKindCount]) {
+    std::copy(std::begin(settings), std::end(settings), std::begin(m_kinds));
 }
 
 std::vector<std::string> ModelCache::reloadChanged() {
@@ -435,7 +452,7 @@ MeshId ModelCache::pickLod(const Model& model, Vec3 cameraPos, Vec3 position, Ve
     const f32 radius = length(model.boundsMax - model.boundsMin) * 0.5f * maxScale;
     const f32 distance = std::max(length(position - cameraPos), 0.001f);
     const f32 size = radius / distance; // rough fraction of the screen covered
-    if (size < m_budgets[static_cast<u32>(model.kind)].cullSize) return kNoMesh;
+    if (size < m_kinds[static_cast<u32>(model.kind)].cullSize) return kNoMesh;
     u32 lod = size > 0.08f ? 0 : size > 0.03f ? 1 : 2;
     lod = std::min(lod, model.lodCount - 1);
     return model.lods[lod];
@@ -475,7 +492,7 @@ bool ModelCache::buildTerrainMeshes(Terrain& t, Vec3 size) {
             const u32 chunk = cz * chunks + cx;
             if (!t.stale[chunk]) continue;
             for (u32 lod = 0; lod < kTerrainLods; ++lod) {
-                buildTerrainChunk(t.map, size, cx, cz, lod, mesh);
+                buildTerrainChunk(t.map, size, cx, cz, lod, mesh, t.material ? &t.splat : nullptr, static_cast<u16>(t.material));
                 MeshId& id = t.meshes[chunk * kTerrainLods + lod];
                 if (id == kNoMesh) id = m_gpu->createMesh(mesh);
                 else m_gpu->replaceMesh(id, mesh);
@@ -483,6 +500,56 @@ bool ModelCache::buildTerrainMeshes(Terrain& t, Vec3 size) {
             t.stale[chunk] = 0;
         }
     return true;
+}
+
+void ModelCache::applyTerrainLook(Terrain& t, const scene::TerrainFields& f) {
+    Hasher h;
+    h.bytes(f.layers.data(), f.layers.size() + 1);
+    h.bytes(f.splatmap.data(), f.splatmap.size() + 1);
+    for (f32 v : {f.tiling0, f.tiling1, f.tiling2, f.tiling3, f.rockSlope, f.wetHeight, f.wetBand, f.bump}) h.add(v);
+    const std::string splatFile = f.splatmap.empty() ? std::string() : resolve(f.splatmap);
+    const unsigned long long splatTime = splatFile.empty() ? 0 : fileWriteTime(splatFile);
+    h.add(static_cast<u64>(splatTime));
+    const Model* layers = f.layers.empty() ? nullptr : get(f.layers);
+    h.add(static_cast<u64>(layers && layers->valid ? layers->fileHash : 0));
+    if (h.value == t.lookHash) return;
+    t.lookHash = h.value;
+    if (!m_gpu) return;
+
+    t.splat = {};
+    if (!splatFile.empty()) {
+        std::string error;
+        if (!loadSplatmap(splatFile, t.splat, error)) MEALKIT_WARN("Terrain %s splat map %s: %s", t.path.c_str(), f.splatmap.c_str(), error.c_str());
+    }
+    t.splatTime = splatTime;
+    if (!t.splat.valid()) { // no weights painted: all layer 0 (the rules still add the slope and wet layers)
+        t.splat.size = 2;
+        t.splat.texels.assign(4, 0x000000FFu);
+    }
+    MaterialData md;
+    md.features = kMaterialTerrain;
+    md.roughness = 0.9f;
+    if (layers && layers->valid) {
+        u32* slots[4] = {&md.baseColorTexture, &md.normalTexture, &md.metallicRoughnessTexture, &md.emissiveTexture};
+        for (size_t i = 0; i < 4 && i < layers->materialInfo.size(); ++i) {
+            *slots[i] = layers->materialInfo[i].gpuTextures[0];
+            md.terrainRoughness[i] = layers->materialInfo[i].data.roughness;
+        }
+    } else if (!f.layers.empty()) {
+        MEALKIT_WARN("Terrain %s: layer material %s not loaded", t.path.c_str(), f.layers.c_str());
+    }
+    const f32 tiling[4] = {f.tiling0, f.tiling1, f.tiling2, f.tiling3};
+    for (int i = 0; i < 4; ++i) md.terrainTiling[i] = std::max(tiling[i], 0.05f);
+    md.terrainRules[0] = f.rockSlope;
+    md.terrainRules[1] = f.wetHeight;
+    md.terrainRules[2] = f.wetBand;
+    md.terrainRules[3] = f.bump;
+    const bool layered = layers && layers->valid;
+    const u32 before = t.material;
+    if (!layered) t.material = 0;
+    else if (t.material) m_gpu->updateMaterial(t.material, md);
+    else t.material = m_gpu->createMaterial(md);
+    if (before != t.material || layered) std::fill(t.stale.begin(), t.stale.end(), 1); // new weights or material index in the vertices
 }
 
 ModelCache::ScatterEntry& ModelCache::scatter(const std::string& path) {
@@ -504,10 +571,13 @@ u64 ModelCache::hashModels(const scene::Scene& scene) {
             continue;
         }
         if (e.model.empty() || e.is(scene::kTypeDecoration) || e.is(scene::kTypeProbe)) continue;
-        // Only what the simulation reads (physics hull points): same on every platform, and retexturing doesn't split matches
+        // Only what the simulation reads (physics hull points and mesh triangles): same on every platform, and retexturing doesn't split
+        // matches
         const Model* model = get(e.model);
         h.add(model ? static_cast<u64>(model->hullPoints.size()) : ~0ull);
         if (model) h.bytes(model->hullPoints.data(), model->hullPoints.size() * sizeof(Vec3));
+        h.add(model ? static_cast<u64>(model->collisionTriangles.size()) : ~0ull);
+        if (model) h.bytes(model->collisionTriangles.data(), model->collisionTriangles.size() * sizeof(Vec3));
     }
     return h.value;
 }
