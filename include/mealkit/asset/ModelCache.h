@@ -102,7 +102,19 @@ public:
     bool hasGpu() const { return m_gpu != nullptr; }
 
     // Loaded on first request and served from the cache after that. nullptr on failure (the same path isn't retried).
+    // Always synchronous: the simulation reads hullPoints and collisionTriangles of the models it uses through this at match start
     const Model* get(const std::string& path);
+
+    // Streaming (docs/DECISIONS.md 2026-12-16 "Async asset streaming"), for drawing only. With setStreaming(true), view() returns a model that is
+    // ready and otherwise nullptr after queueing it: the file is read and parsed on a worker (inline in pump() without workers, one model per call),
+    // and pump() does the GPU uploads. Without streaming (the default, and the editor), view() is get(). A path get() already loaded is ready at once
+    void setStreaming(bool on) { m_streaming = on; }
+    bool streaming() const { return m_streaming; }
+    const Model* view(const std::string& path);
+    // Once per frame on the main thread: uploads finished models while the time spent is under budgetMs (at least one if any is ready;
+    // one model's upload isn't split). Returns how many were published
+    u32 pump(f64 budgetMs);
+    u32 pending() const { return static_cast<u32>(m_pending.size()); }
     MeshId boxMesh(); // default box with side 1
     // Sky HDRI (scene environment hdri, path relative to assets) → renderer environment index (FrameParams::environment). On first request, reads from the cache or
     // bakes (dev build), afterwards only returns the index. 0 if empty, no renderer, or failure (gradient; warns once per path).
@@ -151,8 +163,19 @@ public:
     static std::string resolve(const std::string& path); // path relative to assets → real file path
     static std::string assetsRoot();                     // assets folder near the repo/executable
 
+    ~ModelCache();
+    ModelCache(); // out of line with the destructor: Pending is incomplete here
+    ModelCache(const ModelCache&) = delete;
+    ModelCache& operator=(const ModelCache&) = delete;
+
 private:
+    struct Prepared; // the CPU half of a load (read, parse, physics triangles): no renderer calls, safe on a worker
+    struct Pending;
+    static void prepare(const std::string& path, Prepared& out);
+    bool finish(const std::string& path, Prepared& in, Model& out);
     bool load(const std::string& path, Model& out);
+    bool m_streaming = false;
+    std::vector<std::unique_ptr<Pending>> m_pending; // in request order
     std::unordered_map<std::string, std::unique_ptr<ScatterEntry>> m_scatters;
     std::unordered_map<std::string, std::unique_ptr<Terrain>> m_terrains; // nullptr = failed (retried when the file changes)
     ModelGpu* m_gpu = nullptr;

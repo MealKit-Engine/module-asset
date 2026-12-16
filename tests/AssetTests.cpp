@@ -94,12 +94,45 @@ TEST_CASE(asset, cooked_assets) {
     const std::string dir = executableDirectory() + "/test_cooked";
     createDirectories(dir + "/assets/models");
     PackWriter w;
-    w.add("assets/models/rig.glb" + std::string(asset::kCookedModelSuffix), bytes);
+    for (const char* name : {"rig", "rig2", "rig3", "rig4"}) w.add(std::string("assets/models/") + name + ".glb" + asset::kCookedModelSuffix, bytes);
     TEST_CHECK(w.write(dir + "/c.pak", error) && mountPack(dir + "/c.pak", error));
     {
         asset::ModelCache models;
         const asset::Model* m = models.get("models/rig.glb");
         TEST_CHECK(m && m->skinned() && m->bones == 8 && m->fileHash == cooked.fileHash && m->lodCount == cooked.lods.size());
+    }
+    // Streaming: view() queues and returns nullptr, pump() publishes (a worker prepares, or pump does without one), a missing file fails once,
+    // get() wins over a queued request, a zero budget publishes one model per call, and dropping a cache with requests pending is safe
+    {
+        asset::ModelCache s;
+        s.setStreaming(true);
+        TEST_CHECK(!s.view("models/rig.glb") && s.pending() == 1 && !s.view("models/rig.glb") && s.pending() == 1);
+        TEST_CHECK(!s.view("models/rig2.glb") && !s.view("models/none.glb") && s.pending() == 3);
+        u32 published = 0;
+        for (int i = 0; i < 4000 && s.pending() > 0; ++i) {
+            published += s.pump(1000.0);
+            if (s.pending() > 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        TEST_CHECK(s.pending() == 0 && published == 3); // the failed one is published too, as a model that isn't valid
+        const asset::Model* a = s.view("models/rig.glb");
+        TEST_CHECK(a && a->skinned() && a->bones == 8 && a->fileHash == cooked.fileHash && s.view("models/rig2.glb") && !s.view("models/none.glb"));
+        TEST_CHECK(s.pending() == 0); // the missing path isn't queued again
+
+        TEST_CHECK(!s.view("models/rig3.glb") && s.pending() == 1);
+        const asset::Model* g = s.get("models/rig3.glb"); // the simulation's synchronous read comes first
+        TEST_CHECK(g && g->valid);
+        for (int i = 0; i < 4000 && s.pending() > 0; ++i) {
+            s.pump(1000.0);
+            if (s.pending() > 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        TEST_CHECK(s.pending() == 0 && s.view("models/rig3.glb") == g); // the queued result was dropped, the address is the same
+
+        asset::ModelCache t;
+        t.setStreaming(true);
+        TEST_CHECK(!t.view("models/rig4.glb") && !t.view("models/rig5.glb") && t.pending() == 2);
+        // t goes away with both pending
+        asset::ModelCache plain; // without streaming view() is get()
+        TEST_CHECK(plain.view("models/rig4.glb") && plain.pending() == 0 && plain.pump(0.0) == 0);
     }
     unmountPacks();
     removeFile(dir + "/c.pak");

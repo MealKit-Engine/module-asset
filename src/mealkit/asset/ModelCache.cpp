@@ -4,9 +4,11 @@
 #include "mealkit/core/Hash.h"
 #include "mealkit/core/Log.h"
 #include "mealkit/core/Profile.h"
+#include "mealkit/jobs/Jobs.h"
 #include "mealkit/platform/Paths.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -315,26 +317,113 @@ const Model* ModelCache::get(const std::string& path) {
     return result;
 }
 
-bool ModelCache::load(const std::string& path, Model& out) {
-    Model model;
-    model.path = path;
-    // Source first (editor, dev builds), then the cooked file next to it (pack files, asset/Cooked.h)
+struct ModelCache::Prepared {
+    CookedModel cooked;
+    std::vector<Vec3> collision; // Model::collisionTriangles, made with the rest of the CPU work
+    std::string error = "file not found under assets/";
+    unsigned long long time = 0;
+    bool ok = false;
+    bool imported = false; // a source model: only the main thread imports (it needs the renderer's texture compressor)
+};
+
+struct ModelCache::Pending {
+    std::string path;
+    Prepared data;
+    jobs::Task task; // invalid without workers: pump() prepares it inline
+};
+
+ModelCache::ModelCache() = default;
+
+ModelCache::~ModelCache() {
+    m_pending.clear(); // a Pending's Task waits for its job
+}
+
+const Model* ModelCache::view(const std::string& path) {
+    if (!m_streaming) return get(path);
+    if (path.empty()) return nullptr;
+    auto it = m_models.find(path);
+    if (it != m_models.end()) return it->second->valid ? it->second.get() : nullptr;
+    for (const auto& p : m_pending)
+        if (p->path == path) return nullptr;
+    auto pending = std::make_unique<Pending>();
+    pending->path = path;
+    Pending* raw = pending.get();
+    if (jobs::workerCount() > 0) {
+        pending->task = jobs::run([raw] { prepare(raw->path, raw->data); }); // raw stays valid: ~Pending's Task waits, and nothing else touches data until it is ready
+    }
+    m_pending.push_back(std::move(pending));
+    return nullptr;
+}
+
+u32 ModelCache::pump(f64 budgetMs) {
+    const auto start = std::chrono::steady_clock::now();
+    u32 published = 0;
+    for (size_t i = 0; i < m_pending.size();) {
+        Pending& p = *m_pending[i];
+        if (p.task.valid()) {
+            if (!p.task.isReady()) { // still on a worker: look at the next one
+                ++i;
+                continue;
+            }
+            p.task.wait();
+        } else {
+            prepare(p.path, p.data); // no workers: the read and parse happen here, and the budget below stops after this one
+        }
+        if (m_models.find(p.path) == m_models.end()) { // get() may have loaded it in the meantime: then this result is dropped
+            auto done = std::make_unique<Model>();
+            finish(p.path, p.data, *done);
+            m_models.emplace(p.path, std::move(done));
+            ++published;
+        }
+        m_pending.erase(m_pending.begin() + static_cast<std::ptrdiff_t>(i));
+        const f64 spent = std::chrono::duration<f64, std::milli>(std::chrono::steady_clock::now() - start).count();
+        if (spent >= budgetMs) break;
+    }
+    return published;
+}
+
+// The CPU half of a load: resolve, read and parse the cooked file, and make the physics triangles. Cooked files only here (a source model is
+// imported in finish(), which runs on the main thread). Static and touches no cache state, so a worker can run it
+void ModelCache::prepare(const std::string& path, Prepared& out) {
     const std::string file = resolve(path);
     const std::string cookedFile = file.empty() ? resolve(path + kCookedModelSuffix) : std::string();
-    m_fileTimes[path] = file.empty() && cookedFile.empty() ? 0 : fileWriteTime(file.empty() ? cookedFile : file);
-    CookedModel cooked;
-    std::string error = "file not found under assets/";
-    bool ok = false;
+    out.time = file.empty() && cookedFile.empty() ? 0 : fileWriteTime(file.empty() ? cookedFile : file);
+    out.imported = cookedFile.empty() && !file.empty();
     if (!cookedFile.empty()) {
         std::string bytes;
-        ok = readTextFile(cookedFile, bytes) && readCookedModel(bytes, cooked, error);
+        out.ok = readTextFile(cookedFile, bytes) && readCookedModel(bytes, out.cooked, out.error);
+        if (out.ok && !out.cooked.skeleton.valid() && !out.cooked.lods.empty())
+            collisionTriangles(out.cooked.lods[0], out.cooked.materials, out.collision);
     } else if (!file.empty()) {
 #if MEALKIT_ASSET_IMPORT
-        ok = importModel(file, cooked, m_gpu ? m_gpu->textureCompressor() : nullptr, error);
+        out.ok = false; // imported by finish()
+        out.error.clear();
 #else
-        error = "source models are not read by shipping builds (cook the game again)";
+        out.error = "source models are not read by shipping builds (cook the game again)";
 #endif
     }
+}
+
+bool ModelCache::load(const std::string& path, Model& out) {
+    Prepared prepared;
+    prepare(path, prepared);
+    return finish(path, prepared, out);
+}
+
+// The renderer half: GPU textures, materials and meshes (main thread). Imports a source model first
+bool ModelCache::finish(const std::string& path, Prepared& in, Model& out) {
+    Model model;
+    model.path = path;
+    m_fileTimes[path] = in.time;
+    CookedModel& cooked = in.cooked;
+    std::string error = in.error;
+    bool ok = in.ok;
+#if MEALKIT_ASSET_IMPORT
+    if (in.imported) {
+        ok = importModel(resolve(path), cooked, m_gpu ? m_gpu->textureCompressor() : nullptr, error);
+        if (ok && !cooked.skeleton.valid() && !cooked.lods.empty()) collisionTriangles(cooked.lods[0], cooked.materials, in.collision);
+    }
+#endif
     if (!ok) {
         MEALKIT_WARN("Model %s: %s", path.c_str(), error.c_str());
         if (!out.valid) out = std::move(model); // first time, keep the failed model (on reload, keep the previous one)
@@ -344,7 +433,7 @@ bool ModelCache::load(const std::string& path, Model& out) {
     model.boundsMin = cooked.boundsMin;
     model.boundsMax = cooked.boundsMax;
     model.hullPoints = std::move(cooked.hullPoints);
-    if (!cooked.skeleton.valid() && !cooked.lods.empty()) collisionTriangles(cooked.lods[0], cooked.materials, model.collisionTriangles);
+    model.collisionTriangles = std::move(in.collision);
     model.bones = cooked.bones;
     model.skeleton = std::move(cooked.skeleton);
     model.clips = std::move(cooked.clips);
