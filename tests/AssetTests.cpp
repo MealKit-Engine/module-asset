@@ -13,9 +13,9 @@
 #include "mealkit/asset/Animation.h"
 #if MEALKIT_TEST_FRONT // front end (bug reports, audio): not in the Linux/macOS headless build
 #include "mealkit/platform/ProcessPool.h"
+#endif
 #include <chrono>
 #include <thread>
-#endif
 #include "mealkit/core/Zip.h"
 #include "mealkit/jobs/Jobs.h"
 #include "mealkit/core/Clock.h"
