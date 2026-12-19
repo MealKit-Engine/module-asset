@@ -83,6 +83,7 @@ struct FeatureKey {
     u32 feature;       // kMaterial*
     bool color;        // three linear color values (otherwise a single number)
     size_t offset;     // value within MaterialData
+    bool main = true;  // a non-color key that turns the feature on (glowSpeed and glowFlicker only set values)
 };
 const FeatureKey kFeatureKeys[] = {
     {"outline", "Outline width (m)", kMaterialOutline, false, offsetof(MaterialData, outlineWidth)},
@@ -92,12 +93,16 @@ const FeatureKey kFeatureKeys[] = {
     {"rimColor", "Rim light color", kMaterialRim, true, offsetof(MaterialData, rimColor)},
     {"dissolve", "Dissolve edge width", kMaterialDissolve, false, offsetof(MaterialData, dissolveEdge)},
     {"dissolveColor", "Dissolve edge glow", kMaterialDissolve, true, offsetof(MaterialData, dissolveColor)},
+    {"glow", "Emissive pulse depth (0..1)", kMaterialGlow, false, offsetof(MaterialData, glowDepth)},
+    {"glowSpeed", "Emissive pulse speed (Hz)", kMaterialGlow, false, offsetof(MaterialData, glowSpeed), false},
+    {"glowFlicker", "Emissive flicker (0..1)", kMaterialGlow, false, offsetof(MaterialData, glowFlicker), false},
 };
 
 const char* featureName(u32 feature) {
     return feature == kMaterialOutline ? "outline"
            : feature == kMaterialWind  ? "wind"
            : feature == kMaterialRim   ? "rim"
+           : feature == kMaterialGlow  ? "glow"
                                                : "dissolve";
 }
 
@@ -258,7 +263,7 @@ void applyMaterialExtras(const char* json, MaterialData& material, std::vector<s
         }
         f32* target = reinterpret_cast<f32*>(reinterpret_cast<u8*>(&material) + key->offset);
         for (size_t i = 0; i < want; ++i) target[i] = std::max(v.numbers[i], 0.0f);
-        if (!key->color) material.features |= key->feature; // only main keys turn features on (color alone leaves it off by default)
+        if (!key->color && key->main) material.features |= key->feature; // only main keys turn features on (color or speed alone leaves it off)
     }
 }
 

@@ -166,9 +166,15 @@ TEST_CASE(asset, material_extras) {
     TEST_CHECK(m.outlineWidth == 0.05f && m.outlineColor[2] == 0.3f && m.rimColor[1] == 0.0f && m.windStrength == 0.1f);
 
     render::MaterialData d;
-    asset::applyMaterialExtras(R"({"mealkit_dissolve": [1, 2], "mealkit_rim": "big", "mealkit_glow": 1, "mealkit_rimColor": 2})", d,
+    asset::applyMaterialExtras(R"({"mealkit_dissolve": [1, 2], "mealkit_rim": "big", "mealkit_sparkle": 1, "mealkit_rimColor": 2})", d,
                                problems);
     TEST_CHECK(problems.size() == 4 && d.features == 0);
+    render::MaterialData g; // animated emissive: speed and flicker alone leave it off, the main key turns it on
+    std::vector<std::string> glowProblems;
+    asset::applyMaterialExtras(R"({"mealkit_glowSpeed": 2, "mealkit_glowFlicker": 0.5})", g, glowProblems);
+    TEST_CHECK(glowProblems.empty() && g.features == 0 && g.glowSpeed == 2.0f && g.glowFlicker == 0.5f);
+    asset::applyMaterialExtras(R"({"mealkit_glow": 0.8})", g, glowProblems);
+    TEST_CHECK(glowProblems.empty() && g.features == render::kMaterialGlow && g.glowDepth == 0.8f);
     asset::applyMaterialExtras(nullptr, d, problems); // no extras
     asset::applyMaterialExtras("not json", d, problems);
     TEST_CHECK(problems.size() == 4 && d.features == 0);
