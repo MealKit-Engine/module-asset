@@ -37,6 +37,8 @@
 #include "mealkit/asset/AnimIk.h"
 #include "mealkit/asset/AnimStates.h"
 #include "mealkit/asset/Cooked.h"
+#include "mealkit/asset/NavMeshBake.h"
+#include "mealkit/sim/NavMesh.h"
 #include "mealkit/asset/Cutscene.h"
 #include "mealkit/render/Environment.h"
 #include "mealkit/render/TextureCache.h"
@@ -667,6 +669,61 @@ TEST_CASE(asset, asset_model_kind) {
     TEST_CHECK(asset::modelKind("models/tree.glb") == asset::ModelKind::Prop);
     TEST_CHECK(asset::modelKind("models\\environment\\rock.glb") == asset::ModelKind::Environment); // backslashes
     TEST_CHECK(asset::modelKind("models/other/x.glb") == asset::ModelKind::Prop);
+}
+#endif
+
+
+#if MEALKIT_ASSET_IMPORT
+// Recast bake: a 20 x 20 m floor with a wall (x 0..1 m, z -10..4 m, 3 m high) that leaves a gap at z 4..10. A path from one side to the other
+// must go through the gap; the same input bakes to the same mesh; the baked bytes load back.
+TEST_CASE(asset, navmesh_bake) {
+    std::vector<Vec3> tris;
+    const auto quad = [&](Vec3 a, Vec3 b, Vec3 c, Vec3 d) { // a, b, c, d around a face, normal = cross(b - a, c - a) points out
+        tris.insert(tris.end(), {a, b, c, a, c, d});
+    };
+    quad({-10, 0, -10}, {-10, 0, 10}, {10, 0, 10}, {10, 0, -10}); // floor, facing up
+    const f32 x0 = 0.0f, x1 = 1.0f, z0 = -10.0f, z1 = 4.0f, h = 3.0f;
+    quad({x0, h, z0}, {x0, h, z1}, {x1, h, z1}, {x1, h, z0}); // top
+    quad({x0, 0, z1}, {x0, h, z1}, {x0, h, z0}, {x0, 0, z0}); // -x side
+    quad({x1, 0, z0}, {x1, h, z0}, {x1, h, z1}, {x1, 0, z1}); // +x side
+    quad({x0, 0, z1}, {x1, 0, z1}, {x1, h, z1}, {x0, h, z1}); // +z end
+    quad({x0, 0, z0}, {x0, h, z0}, {x1, h, z0}, {x1, 0, z0}); // -z end
+
+    asset::NavMeshBakeSettings s;
+    sim::NavMesh mesh, again;
+    TEST_CHECK(asset::bakeNavMesh(tris.data(), static_cast<u32>(tris.size() / 3), s, mesh) && !mesh.empty());
+    TEST_CHECK(asset::bakeNavMesh(tris.data(), static_cast<u32>(tris.size() / 3), s, again));
+    Hasher h1, h2;
+    mesh.hash(h1);
+    again.hash(h2);
+    TEST_CHECK(h1.value == h2.value);
+
+    sim::NavMeshSearch search;
+    Vec3 out[32];
+    u32 n = 0;
+    TEST_CHECK(sim::findNavPath(mesh, search, {-5.0f, 0.0f, -5.0f}, {5.0f, 0.0f, -5.0f}, out, 32, n) == sim::PathResult::Found);
+    bool aroundWall = false;
+    for (u32 i = 0; i < n; ++i) aroundWall = aroundWall || out[i].z >= 4.0f; // the route turns at the wall's free end
+    TEST_CHECK(n >= 2 && aroundWall);
+    TEST_CHECK(sim::findNavPath(mesh, search, {-5.0f, 0.0f, 5.0f}, {5.0f, 0.0f, 5.0f}, out, 32, n) == sim::PathResult::Found && n == 1); // gap: straight
+
+    // The agent radius keeps the mesh off the wall and the edge of the floor
+    sim::NavVert at;
+    TEST_CHECK(mesh.locate({0.5f, 3.0f, -5.0f}, at, 0.5f, 0.0f) == sim::NavMesh::kNone); // on top of the wall: no floor there
+    TEST_CHECK(mesh.locate({-9.9f, 0.0f, 0.0f}, at, 0.5f, 0.0f) == sim::NavMesh::kNone);
+
+    const std::vector<u8> bytes = mesh.serialize();
+    sim::NavMesh loaded;
+    TEST_CHECK(loaded.deserialize(bytes.data(), bytes.size()));
+    Hasher h3;
+    loaded.hash(h3);
+    TEST_CHECK(h3.value == h1.value);
+
+    sim::NavMesh none;
+    TEST_CHECK(!asset::bakeNavMesh(nullptr, 0, s, none) && none.empty());
+    asset::NavMeshBakeSettings bad = s;
+    bad.cellSize = 0.0f;
+    TEST_CHECK(!asset::bakeNavMesh(tris.data(), static_cast<u32>(tris.size() / 3), bad, none));
 }
 #endif
 
