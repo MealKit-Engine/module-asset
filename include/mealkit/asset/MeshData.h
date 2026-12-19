@@ -73,6 +73,10 @@ inline constexpr u32 kMaterialNoCollide = 128u;
 inline constexpr u32 kMaterialGlow = 256u;
 // Subsurface wrap: the sun light wraps past the terminator and the wrapped part takes subsurfaceTint (extras "mealkit_subsurface" = wrap, "mealkit_subsurfaceTint"); view only
 inline constexpr u32 kMaterialSubsurface = 512u;
+// Water surface (a horizontal sheet): vertex waves, two scrolling detail normals, Fresnel sky/probe reflection, sun glint, depth color and shoreline foam; implies kMaterialBlend.
+// Extras "mealkit_water" = wave height (m, turns the feature on), "mealkit_waterWaveLength", "mealkit_waterWaveSpeed", "mealkit_waterFoamWidth", "mealkit_waterDeepColor",
+// "mealkit_waterDepth", "mealkit_waterNormalTiling", "mealkit_waterFlow", "mealkit_waterReflection", "mealkit_waterFoam"; the base color is the shallow color and opacity; view only
+inline constexpr u32 kMaterialWater = 1024u;
 
 struct MaterialData {
     f32 baseColor[4] = {1, 1, 1, 1}; // linear
@@ -99,6 +103,11 @@ struct MaterialData {
     f32 glowFlicker = 0.0f; // 0 = smooth sine pulse, 1 = random flicker
     f32 subsurfaceWrap = 0.5f;                    // kMaterialSubsurface: how far past the terminator the light wraps (0..1)
     f32 subsurfaceTint[3] = {1.0f, 0.35f, 0.25f}; // linear color of the wrapped light
+    // kMaterialWater only (baseColor = shallow color and opacity, roughness, normalScale = detail normal strength, normalTexture = detail normals)
+    f32 waterDeepColor[3] = {0.01f, 0.05f, 0.07f}; // linear color the water takes with depth
+    f32 waterDepth = 2.0f;                         // meters of water for the deep color to reach about 63%
+    f32 waterWave[4] = {0.12f, 9.0f, 1.0f, 0.6f};  // wave height (m), longest wavelength (m), wave speed (1 = deep water), shoreline foam width (m, 0 = none)
+    f32 waterSurface[4] = {6.0f, 0.02f, 1.0f, 0.8f}; // detail normal tiling (m per repeat), detail scroll (repeats per second), reflection strength, foam strength (0..1)
     // kMaterialTerrain only, per layer 0..3 (the textures are the baseColor, normal, metallicRoughness and emissive slots)
     f32 terrainTiling[4] = {4.0f, 4.0f, 4.0f, 4.0f};      // meters per texture repeat
     f32 terrainRoughness[4] = {0.9f, 0.9f, 0.35f, 0.85f};

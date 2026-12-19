@@ -183,6 +183,12 @@ TEST_CASE(asset, material_extras) {
     TEST_CHECK(sssProblems.empty() && s.features == 0 && s.subsurfaceTint[1] == 0.2f); // color alone leaves it off
     asset::applyMaterialExtras(R"({"mealkit_subsurface": 0.7})", s, sssProblems);
     TEST_CHECK(sssProblems.empty() && s.features == render::kMaterialSubsurface && s.subsurfaceWrap == 0.7f);
+    render::MaterialData w;
+    std::vector<std::string> waterProblems;
+    asset::applyMaterialExtras(R"({"mealkit_waterDeepColor": [0.1, 0.2, 0.3], "mealkit_waterFoam": 0.5})", w, waterProblems);
+    TEST_CHECK(waterProblems.empty() && w.features == 0 && w.waterDeepColor[2] == 0.3f && w.waterSurface[3] == 0.5f); // values alone leave it off
+    asset::applyMaterialExtras(R"({"mealkit_water": 0.2})", w, waterProblems);
+    TEST_CHECK(waterProblems.empty() && w.features == render::kMaterialWater && w.waterWave[0] == 0.2f);
     asset::applyMaterialExtras(nullptr, d, problems); // no extras
     asset::applyMaterialExtras("not json", d, problems);
     TEST_CHECK(problems.size() == 4 && d.features == 0);
