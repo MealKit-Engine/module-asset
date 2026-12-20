@@ -1,4 +1,3 @@
-// Vendored copy of module-asset; change it in that repo (tools\module.ps1 update), not here.
 // Navmesh bake (asset/NavMeshBake.h): only in builds with MEALKIT_ASSET_IMPORT; the shipping exe links no Recast.
 #include "mealkit/asset/NavMeshBake.h"
 
