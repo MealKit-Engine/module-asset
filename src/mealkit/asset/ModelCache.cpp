@@ -277,12 +277,23 @@ void applyMaterialExtras(const char* json, MaterialData& material, std::vector<s
             continue;
         }
         if (name.rfind("param_", 0) == 0) { // a surface shader parameter; which names exist is the shader's business
-            if (v.numbers.empty() || v.numbers.size() > 4) problems.push_back("'" + v.key + "' needs 1 to 4 numbers (ignored)");
-            else if (surfaceValues) {
-                SurfaceValue value{name.substr(6), static_cast<u32>(v.numbers.size()), {}};
+            SurfaceValue value;
+            value.name = name.substr(6);
+            if (v.numbers.empty()) {
+                if (v.text.empty()) continue; // a texture left unset
+                if (!isAssetRelativePath(v.text)) {
+                    problems.push_back("'" + v.key + "' needs a path under assets (ignored)");
+                    continue;
+                }
+                value.path = v.text;
+            } else if (v.numbers.size() > 4) {
+                problems.push_back("'" + v.key + "' needs 1 to 4 numbers (ignored)");
+                continue;
+            } else {
+                value.count = static_cast<u32>(v.numbers.size());
                 std::copy(v.numbers.begin(), v.numbers.end(), value.value);
-                surfaceValues->push_back(std::move(value));
             }
+            if (surfaceValues) surfaceValues->push_back(std::move(value));
             continue;
         }
         const FeatureKey* key = nullptr;

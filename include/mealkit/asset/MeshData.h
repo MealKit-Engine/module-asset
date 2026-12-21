@@ -116,12 +116,19 @@ struct MaterialData {
 };
 
 // What the importer knows about a material besides what is drawn (cooked with the model, shown on the [Materials] page of [Look Dev])
-// A value a material gives to its surface shader's parameter (extras "mealkit_param_<name>": a number or up to 4 numbers)
+// A value a material gives to its surface shader's parameter (extras "mealkit_param_<name>": a number, up to 4 numbers, or for
+// a texture parameter its path under assets)
 struct SurfaceValue {
     std::string name;
     u32 count = 0;
     f32 value[4] = {};
+    std::string path; // texture parameters (count 0)
 };
+
+// A path under assets that stays there: no drive, no leading slash, no ".."
+inline bool isAssetRelativePath(const std::string& p) {
+    return !p.empty() && p[0] != '/' && p[0] != '\\' && p.find(':') == std::string::npos && p.find("..") == std::string::npos;
+}
 
 struct MaterialNotes {
     std::string name;                 // glTF material name ("" = none)

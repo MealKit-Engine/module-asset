@@ -740,8 +740,12 @@ TEST_CASE(asset, surface_param_extras) {
     std::vector<std::string> problems;
     std::string surface;
     std::vector<asset::SurfaceValue> values;
-    asset::applyMaterialExtras(R"({"mealkit_surface": "lava", "mealkit_param_glow": 7.5, "mealkit_param_tint": [1, 0.5, 0], "mealkit_param_bad": "x"})",
+    asset::applyMaterialExtras(R"({"mealkit_surface": "lava", "mealkit_param_glow": 7.5, "mealkit_param_tint": [1, 0.5, 0], "mealkit_param_bad": "../x.png"})",
                                data, problems, &surface, &values);
     TEST_CHECK(surface == "lava" && values.size() == 2 && problems.size() == 1);
     TEST_CHECK(values[0].name == "glow" && values[0].count == 1 && values[0].value[0] == 7.5f && values[1].count == 3);
+
+    values.clear(), problems.clear();
+    asset::applyMaterialExtras(R"({"mealkit_param_foam": "textures/foam.png", "mealkit_param_unset": ""})", data, problems, &surface, &values);
+    TEST_CHECK(values.size() == 1 && values[0].path == "textures/foam.png" && values[0].count == 0 && problems.empty());
 }

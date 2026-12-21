@@ -9,7 +9,7 @@ namespace {
 constexpr u32 kModelMagic = 0x444D4B4Du;  // "MKMD"
 constexpr u32 kCameraMagic = 0x434D4B4Du; // "MKMC"
 // Bumped when a layout below or a written struct changes (sizes are checked too, so a struct change without a bump still fails safely)
-constexpr u32 kModelVersion = 4; // 2: material notes, 3: surface shader name, 4: its parameter values
+constexpr u32 kModelVersion = 5; // 2: material notes, 3: surface shader name, 4: its parameter values, 5: texture paths
 constexpr u32 kCameraVersion = 1;
 
 struct Writer {
@@ -119,6 +119,7 @@ std::string writeCookedModel(const CookedModel& m) {
             w.text(v.name);
             w.pod(v.count);
             w.pod(v.value);
+            w.text(v.path);
         }
         for (const std::vector<std::string>* list : {&note.meshes, &note.ignored}) {
             w.pod(static_cast<u32>(list->size()));
@@ -184,6 +185,7 @@ bool readCookedModel(std::string_view bytes, CookedModel& m, std::string& error)
             r.text(v.name);
             r.pod(v.count);
             r.pod(v.value);
+            r.text(v.path);
             note.surfaceValues.push_back(std::move(v));
         }
         for (std::vector<std::string>* list : {&note.meshes, &note.ignored}) {
