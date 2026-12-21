@@ -524,7 +524,7 @@ bool importModel(const std::string& path, CookedModel& model, TextureCompressor 
                 if (m->alpha_mode == cgltf_alpha_mode_blend) md.features |= kMaterialBlend;
                 if (m->double_sided) md.features |= kMaterialDoubleSided;
                 std::vector<std::string> problems; // style preset material features (Blender custom properties → extras)
-                applyMaterialExtras(m->extras.data, md, problems);
+                applyMaterialExtras(m->extras.data, md, problems, &model.notes[materialIndex].surface);
                 for (const std::string& p : problems) {
                     MEALKIT_WARN("Model %s, material '%s': %s", path.c_str(), m->name ? m->name : "?", p.c_str());
                     model.notes[materialIndex].ignored.push_back(p);

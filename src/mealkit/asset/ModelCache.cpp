@@ -8,6 +8,7 @@
 #include "mealkit/platform/Paths.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -146,6 +147,7 @@ std::string featuresJson() {
 struct ExtraValue {
     std::string key;
     std::vector<f32> numbers;
+    std::string text; // a string value (mealkit_surface)
 };
 
 std::vector<ExtraValue> parseExtras(const char* json) {
@@ -211,6 +213,8 @@ std::vector<ExtraValue> parseExtras(const char* json) {
             } else if (*p) {
                 ++p;
             }
+        } else if (*p == '"') {
+            skipString(&v.text);
         } else if (!(*p == '-' || (*p >= '0' && *p <= '9')) || !number(n)) {
             skipValue();
         } else {
@@ -253,7 +257,7 @@ std::string modelSchemaJson() {
     return s;
 }
 
-void applyMaterialExtras(const char* json, MaterialData& material, std::vector<std::string>& problems) {
+void applyMaterialExtras(const char* json, MaterialData& material, std::vector<std::string>& problems, std::string* surface) {
     if (!json) return;
     for (const ExtraValue& v : parseExtras(json)) {
         if (v.key.rfind("mealkit_", 0) != 0) continue;
@@ -261,6 +265,14 @@ void applyMaterialExtras(const char* json, MaterialData& material, std::vector<s
         if (name == "noCollide") { // a flag, not a drawn feature
             if (v.numbers.size() != 1) problems.push_back("'" + v.key + "' needs a number (ignored)");
             else if (v.numbers[0] != 0.0f) material.features |= kMaterialNoCollide;
+            continue;
+        }
+        if (name == "surface") { // a project surface shader by name: it becomes a file name, so no path characters
+            const bool valid = !v.text.empty() && std::all_of(v.text.begin(), v.text.end(), [](char c) {
+                return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-';
+            });
+            if (!valid) problems.push_back("'" + v.key + "' needs a shader name (letters, digits, _ or -) (ignored)");
+            else if (surface) *surface = v.text;
             continue;
         }
         const FeatureKey* key = nullptr;
@@ -473,6 +485,7 @@ bool ModelCache::finish(const std::string& path, Prepared& in, Model& out) {
             for (u32* t : {&md.baseColorTexture, &md.normalTexture, &md.metallicRoughnessTexture, &md.emissiveTexture})
                 *t = *t < textureIds.size() ? textureIds[*t] : kNoTexture;
             remap[i] = static_cast<u16>(m_gpu->createMaterial(md));
+            if (i < cooked.notes.size() && !cooked.notes[i].surface.empty()) m_gpu->setMaterialSurface(remap[i], cooked.notes[i].surface);
         }
     for (size_t i = 0; i < cooked.materials.size(); ++i) {
         MaterialInfo info;

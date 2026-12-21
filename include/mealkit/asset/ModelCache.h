@@ -93,7 +93,8 @@ std::string modelSchemaJson();
 // "mealkit_<key>" in glTF material extras (JSON object) → style preset material features (schema materialFeatures, written by the Blender add-on
 // as custom properties). Main feature keys (outline, wind, rim, dissolve) turn the feature on; color keys only change that feature's values.
 // Unknown mealkit_ keys and bad values go to problems in English (loading warns with the file name). Keys not starting with mealkit_ are ignored
-void applyMaterialExtras(const char* json, MaterialData& material, std::vector<std::string>& problems);
+// surface gets "mealkit_surface" (the name of assets/shaders/<name>.surface.hlsl)
+void applyMaterialExtras(const char* json, MaterialData& material, std::vector<std::string>& problems, std::string* surface = nullptr);
 
 class ModelCache {
 public:
