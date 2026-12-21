@@ -20,7 +20,9 @@ public:
     virtual u32 createMaterial(const MaterialData& material) = 0;
     virtual void updateMaterial(u32 index, const MaterialData& material) { (void)index, (void)material; } // terrain looks change in place
     // Draws the material with the project's surface shader of this name (mealkit_surface)
-    virtual void setMaterialSurface(u32 material, const std::string& name) { (void)material, (void)name; }
+    virtual void setMaterialSurface(u32 material, const std::string& name, const std::vector<SurfaceValue>& values) {
+        (void)material, (void)name, (void)values;
+    }
     virtual u32 createTexture(const CompressedTexture& texture) = 0; // kNoTexture on failure
     virtual TextureCompressor textureCompressor() const = 0;
     // Files resolved under assets/ → renderer indices. On failure, 0 and a reason

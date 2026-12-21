@@ -257,7 +257,8 @@ std::string modelSchemaJson() {
     return s;
 }
 
-void applyMaterialExtras(const char* json, MaterialData& material, std::vector<std::string>& problems, std::string* surface) {
+void applyMaterialExtras(const char* json, MaterialData& material, std::vector<std::string>& problems, std::string* surface,
+                         std::vector<SurfaceValue>* surfaceValues) {
     if (!json) return;
     for (const ExtraValue& v : parseExtras(json)) {
         if (v.key.rfind("mealkit_", 0) != 0) continue;
@@ -273,6 +274,15 @@ void applyMaterialExtras(const char* json, MaterialData& material, std::vector<s
             });
             if (!valid) problems.push_back("'" + v.key + "' needs a shader name (letters, digits, _ or -) (ignored)");
             else if (surface) *surface = v.text;
+            continue;
+        }
+        if (name.rfind("param_", 0) == 0) { // a surface shader parameter; which names exist is the shader's business
+            if (v.numbers.empty() || v.numbers.size() > 4) problems.push_back("'" + v.key + "' needs 1 to 4 numbers (ignored)");
+            else if (surfaceValues) {
+                SurfaceValue value{name.substr(6), static_cast<u32>(v.numbers.size()), {}};
+                std::copy(v.numbers.begin(), v.numbers.end(), value.value);
+                surfaceValues->push_back(std::move(value));
+            }
             continue;
         }
         const FeatureKey* key = nullptr;
@@ -485,7 +495,7 @@ bool ModelCache::finish(const std::string& path, Prepared& in, Model& out) {
             for (u32* t : {&md.baseColorTexture, &md.normalTexture, &md.metallicRoughnessTexture, &md.emissiveTexture})
                 *t = *t < textureIds.size() ? textureIds[*t] : kNoTexture;
             remap[i] = static_cast<u16>(m_gpu->createMaterial(md));
-            if (i < cooked.notes.size() && !cooked.notes[i].surface.empty()) m_gpu->setMaterialSurface(remap[i], cooked.notes[i].surface);
+            if (i < cooked.notes.size() && !cooked.notes[i].surface.empty()) m_gpu->setMaterialSurface(remap[i], cooked.notes[i].surface, cooked.notes[i].surfaceValues);
         }
     for (size_t i = 0; i < cooked.materials.size(); ++i) {
         MaterialInfo info;

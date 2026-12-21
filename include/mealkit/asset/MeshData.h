@@ -116,11 +116,19 @@ struct MaterialData {
 };
 
 // What the importer knows about a material besides what is drawn (cooked with the model, shown on the [Materials] page of [Look Dev])
+// A value a material gives to its surface shader's parameter (extras "mealkit_param_<name>": a number or up to 4 numbers)
+struct SurfaceValue {
+    std::string name;
+    u32 count = 0;
+    f32 value[4] = {};
+};
+
 struct MaterialNotes {
     std::string name;                 // glTF material name ("" = none)
     std::vector<std::string> meshes;  // glTF mesh names using it, in file order, each once
     std::vector<std::string> ignored; // what loading ignored, in English ("clearcoat is not supported (ignored)")
     std::string surface;              // extras "mealkit_surface": assets/shaders/<name>.surface.hlsl ("" = none)
+    std::vector<SurfaceValue> surfaceValues;
 };
 
 // Model textures (render/TextureCache.h compresses them): what a glTF slot is used for

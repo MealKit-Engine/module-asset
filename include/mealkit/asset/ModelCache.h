@@ -94,7 +94,8 @@ std::string modelSchemaJson();
 // as custom properties). Main feature keys (outline, wind, rim, dissolve) turn the feature on; color keys only change that feature's values.
 // Unknown mealkit_ keys and bad values go to problems in English (loading warns with the file name). Keys not starting with mealkit_ are ignored
 // surface gets "mealkit_surface" (the name of assets/shaders/<name>.surface.hlsl)
-void applyMaterialExtras(const char* json, MaterialData& material, std::vector<std::string>& problems, std::string* surface = nullptr);
+void applyMaterialExtras(const char* json, MaterialData& material, std::vector<std::string>& problems, std::string* surface = nullptr,
+                         std::vector<SurfaceValue>* surfaceValues = nullptr);
 
 class ModelCache {
 public:
