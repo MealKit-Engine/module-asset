@@ -38,6 +38,8 @@
 #include "mealkit/asset/AnimStates.h"
 #include "mealkit/asset/Cooked.h"
 #include "mealkit/asset/NavMeshBake.h"
+#include "mealkit/asset/RootMotion.h"
+#include "mealkit/asset/SceneNavMesh.h"
 #include "mealkit/sim/NavMesh.h"
 #include "mealkit/asset/Cutscene.h"
 #include "mealkit/render/Environment.h"
@@ -725,6 +727,27 @@ TEST_CASE(asset, navmesh_bake) {
     loaded.hash(h3);
     TEST_CHECK(h3.value == h1.value);
 
+    // A hill (a 4 m high dome, 20 m across, on the floor's grid): the mesh follows it within maxHeightError, and stays in one piece
+    const auto height = [](i32 x, i32 z) { return std::max(0.0f, 4.0f - 0.04f * static_cast<f32>(x * x + z * z)); };
+    std::vector<Vec3> hill;
+    for (i32 x = -16; x < 16; ++x)
+        for (i32 z = -16; z < 16; ++z) {
+            const auto at3 = [&](i32 i, i32 j) { return Vec3{static_cast<f32>(i), height(i, j), static_cast<f32>(j)}; };
+            hill.insert(hill.end(), {at3(x, z), at3(x, z + 1), at3(x + 1, z + 1), at3(x, z), at3(x + 1, z + 1), at3(x + 1, z)});
+        }
+    sim::NavMesh rough, fine;
+    asset::NavMeshBakeSettings any = s;
+    any.maxHeightError = 0.0f;
+    TEST_CHECK(asset::bakeNavMesh(hill.data(), static_cast<u32>(hill.size() / 3), any, rough));
+    TEST_CHECK(asset::bakeNavMesh(hill.data(), static_cast<u32>(hill.size() / 3), s, fine) && fine.polyCount() > rough.polyCount());
+    u32 missed = 0;
+    for (i32 x = -14; x <= 14; ++x)
+        for (i32 z = -14; z <= 14; ++z) // 0.8 m: the allowed error, a voxel of height and the slope over half a cell
+            missed += fine.locate({static_cast<f32>(x), height(x, z), static_cast<f32>(z)}, at, 0.8f, 0.0f) == sim::NavMesh::kNone ? 1u : 0u;
+    TEST_CHECK(missed == 0);
+    TEST_CHECK(rough.locate({0.0f, 4.0f, 0.0f}, at, 0.75f, 0.0f) == sim::NavMesh::kNone); // without it the top is far above the mesh
+    TEST_CHECK(sim::findNavPath(fine, search, {-14.0f, 0.0f, -13.0f}, {14.0f, 0.0f, 13.0f}, out, 32, n) == sim::PathResult::Found);
+
     sim::NavMesh none;
     TEST_CHECK(!asset::bakeNavMesh(nullptr, 0, s, none) && none.empty());
     asset::NavMeshBakeSettings bad = s;
@@ -732,6 +755,116 @@ TEST_CASE(asset, navmesh_bake) {
     TEST_CHECK(!asset::bakeNavMesh(tris.data(), static_cast<u32>(tris.size() / 3), bad, none));
 }
 #endif
+
+// A baked mesh as a project file: found by the scene's name, the same bytes read back, damaged files refused, and the geometry fingerprint of a
+// physics world's static collision tells a changed scene from an unchanged one
+#if MEALKIT_ASSET_IMPORT
+TEST_CASE(asset, navmesh_scene_file) {
+    physics::PhysicsWorld world;
+    world.init(64, 1);
+    physics::BodyDesc d;
+    d.motion = physics::Motion::Static;
+    d.position = {0.0f, -0.5f, 0.0f};
+    world.createBox({8.0f, 0.5f, 8.0f}, d);
+    std::vector<Vec3> triangles;
+    world.staticTriangles(triangles);
+    const asset::NavMeshBakeSettings settings;
+    asset::NavMeshFile file;
+    TEST_CHECK(asset::bakeNavMesh(triangles.data(), static_cast<u32>(triangles.size() / 3), settings, file.mesh));
+    file.geometry = asset::navMeshGeometry(triangles);
+    file.settings = asset::navMeshSettingsHash(settings);
+
+    const std::string bytes = file.write();
+    asset::NavMeshFile back;
+    TEST_CHECK(back.read(bytes) && back.geometry == file.geometry && back.settings == file.settings && back.write() == bytes);
+    TEST_CHECK(!back.read(bytes.substr(0, bytes.size() - 1)) && back.mesh.empty() && !back.read("MKNF") && !back.read({}));
+
+    // The order of the triangles doesn't matter, a moved corner does
+    std::vector<Vec3> other(triangles.begin() + 3, triangles.end());
+    other.insert(other.end(), triangles.begin(), triangles.begin() + 3);
+    TEST_CHECK(asset::navMeshGeometry(other) == file.geometry);
+    other[0].y += 0.01f;
+    TEST_CHECK(asset::navMeshGeometry(other) != file.geometry);
+    asset::NavMeshBakeSettings thin = settings;
+    thin.agentRadius = 0.2f;
+    TEST_CHECK(asset::navMeshSettingsHash(thin) != file.settings);
+
+    TEST_CHECK(asset::navMeshFileFor("arena") == "navmesh/arena.navmesh" && asset::navMeshFileFor({}).empty());
+    const std::string before = projectRoot(), root = userDataDirectory() + "/mealkit-test-navmesh";
+    TEST_CHECK(createDirectories(root + "/assets/navmesh") && writeTextFile(root + "/assets/navmesh/arena.navmesh", bytes));
+    setProjectRoot(root);
+    scene::Scene s;
+    sim::NavMesh mesh;
+    TEST_CHECK(!asset::loadSceneNavMesh(s, world, mesh) && asset::hashSceneNavMesh(s) == 0); // a scene without a file name
+    s.name = "arena";
+    TEST_CHECK(asset::loadSceneNavMesh(s, world, mesh) && mesh.polyCount() == file.mesh.polyCount() && asset::hashSceneNavMesh(s) != 0);
+    s.name = "other";
+    TEST_CHECK(!asset::loadSceneNavMesh(s, world, mesh) && mesh.empty() && asset::hashSceneNavMesh(s) == 0);
+    setProjectRoot(before);
+    removeFile(root + "/assets/navmesh/arena.navmesh");
+}
+#endif
+
+// Root motion as whole millimeters per tick: the travel comes out exactly whatever the tick rate, speed and scale only change what they say, and
+// the velocity follows the facing. `rootMotion <joint> sim` takes the travel out of the pose without a visual offset
+TEST_CASE(asset, root_motion_curve) {
+    asset::Skeleton sk;
+    asset::Skeleton::Joint hips;
+    hips.name = "hips";
+    hips.rest.translation = {0.0f, 1.0f, 0.0f};
+    sk.joints.push_back(hips);
+    asset::AnimationClip lunge; // half a second: 2 m forward (glTF -z), 0.3 m right, hopping 0.5 m halfway
+    lunge.name = "lunge";
+    lunge.frames = 16;
+    lunge.duration = 0.5f;
+    for (u32 f = 0; f < 16; ++f) {
+        const f32 t = static_cast<f32>(f) / 15.0f;
+        asset::JointPose p = hips.rest;
+        p.translation = {0.3f * t, 1.0f + 2.0f * t * (1.0f - t), -2.0f * t * t};
+        lunge.poses.push_back(p);
+    }
+    const asset::RootMotion at30 = asset::bakeRootMotion(sk, lunge, 0, 1.0f, 1.0f, true, 30);
+    TEST_CHECK(at30.ticks() == 15 && at30.travel() == (asset::RootStep{300, 0, 2000}) && at30.at[0] == asset::RootStep{});
+    const asset::RootMotion at60 = asset::bakeRootMotion(sk, lunge, 0, 1.0f, 1.0f, true, 60);
+    TEST_CHECK(at60.ticks() == 30 && at60.travel() == at30.travel() && at60.at[20] == at30.at[10]);
+    const asset::RootMotion slow = asset::bakeRootMotion(sk, lunge, 0, 0.7f, 2.0f, false, 30);
+    TEST_CHECK(slow.ticks() == 22 && slow.travel() == (asset::RootStep{600, 0, 4000})); // 15 / 0.7 = 21.4: the last tick is cut short
+    TEST_CHECK(asset::bakeRootMotion(sk, lunge, -1, 1.0f, 1.0f, false, 30).ticks() == 0);
+
+    // The velocities of all ticks add up to the travel, turned to the facing: +x is forward here, so right is -z
+    Vec3 moved{};
+    for (u32 t = 0; t < at30.ticks(); ++t) moved += at30.velocity(t, {1.0f, 0.0f, 0.0f}) * (1.0f / 30.0f);
+    TEST_CHECK(length(moved - Vec3{2.0f, 0.0f, -0.3f}) < 1e-3f && at30.velocity(3, {0, 0, 1}).y > 0.0f);
+    TEST_CHECK(slow.velocity(3, {0, 0, 1}).y == 0.0f && lengthSq(at30.velocity(15, {0, 0, 1})) == 0.0f);
+
+    // An armature in centimeters, turned upright by the node above it (Blender export): the same travel
+    asset::Skeleton cm = sk;
+    asset::JointPose above;
+    above.scale = {0.01f, 0.01f, 0.01f};
+    cm.root = asset::composeTrs(above);
+    asset::AnimationClip big = lunge;
+    for (asset::JointPose& p : big.poses) p.translation = p.translation * 100.0f;
+    TEST_CHECK(asset::bakeRootMotion(cm, big, 0, 1.0f, 1.0f, true, 30).travel() == at30.travel());
+
+    asset::AnimStates states;
+    std::vector<std::string> errors;
+    TEST_CHECK(states.parse("@format anim 1\nstate a\n  clip lunge\n  loop false\n  rootMotion hips sim\nstate b\n  clip lunge\n  rootMotion hips sim y\n"
+                            "state c\n  clip lunge\n  loop false\n  rootMotion hips\n", "t.anim", "t", errors));
+    TEST_CHECK(!states.parse("@format anim 1\nstate a\n  clip lunge\n  rootMotion hips simulate\n", "u.anim", "u", errors) && errors.size() == 1);
+    const std::vector<asset::AnimationClip> clips = {lunge};
+    for (u32 i = 0; i < 3; ++i) {
+        asset::AnimInstance anim;
+        anim.set = 0;
+        anim.state = i;
+        asset::AnimParams params;
+        asset::updateAnim(states, 0, clips, anim, params, 0.25f);
+        std::vector<asset::JointPose> pose;
+        asset::animPose(states, sk, clips, anim, pose);
+        TEST_CHECK(pose[0].translation.x == 0.0f && pose[0].translation.z == 0.0f);
+        TEST_CHECK(i == 1 ? pose[0].translation.y == 1.0f : pose[0].translation.y > 1.4f);
+        TEST_CHECK((lengthSq(asset::animRootDelta(states, sk, clips, anim)) > 0.0f) == (i == 2));
+    }
+}
 
 } // namespace
 

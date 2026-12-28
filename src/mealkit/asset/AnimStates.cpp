@@ -164,7 +164,10 @@ void statePose(const AnimStates::State& s, const Skeleton& skeleton, const std::
         sum += w.weight;
     }
     if (sum == 0.0f) restPose(skeleton, out);
-    if (!s.rootMotion.empty()) stripRootMotion(skeleton, findJoint(skeleton, s.rootMotion), out);
+    if (s.rootMotion.empty()) return;
+    const i32 joint = findJoint(skeleton, s.rootMotion);
+    stripRootMotion(skeleton, joint, out);
+    if (s.rootSimY && joint >= 0) out[static_cast<size_t>(joint)].translation.y = skeleton.joints[static_cast<size_t>(joint)].rest.translation.y;
 }
 
 } // namespace
@@ -268,7 +271,14 @@ bool AnimStates::parse(std::string_view source, const std::string& path, const s
             else if (key == "speed") state->speed = value;
             else state->blendIn = std::max(0.0f, value);
         } else if (key == "rootMotion") {
-            if (one("joint")) state->rootMotion = std::string(w[1]);
+            const bool sim = w.size() >= 3 && w[2] == "sim", simY = sim && w.size() == 4 && w[3] == "y";
+            if (w.size() != 2 && !(sim && w.size() == 3) && !simY) {
+                r.error(line, "expected \"rootMotion <joint>\", \"rootMotion <joint> sim\" or \"rootMotion <joint> sim y\"");
+                continue;
+            }
+            state->rootMotion = std::string(w[1]);
+            state->rootSim = sim;
+            state->rootSimY = simY;
         } else {
             r.error(line, "unknown line \"" + std::string(line.text) + "\" (clip, blend, loop, speed, blendIn, rootMotion, event, ->)");
         }
@@ -415,7 +425,7 @@ Vec3 animRootDelta(const AnimStates& states, const Skeleton& skeleton, const std
     const AnimStates::Set& set = states.set(static_cast<u32>(anim.set));
     if (anim.state >= set.states.size()) return {};
     const AnimStates::State& s = set.states[anim.state];
-    if (s.rootMotion.empty()) return {};
+    if (s.rootMotion.empty() || s.rootSim) return {};
     const i32 joint = findJoint(skeleton, s.rootMotion);
     if (joint < 0) return {};
     thread_local std::vector<Weight> weights;

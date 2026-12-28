@@ -22,6 +22,8 @@
 //       idle 0
 //       run 3
 //     rootMotion hips               ← root motion (visual offset): this joint's horizontal travel is taken out of the pose, see animRootDelta
+//                                     `rootMotion hips sim` = the simulation moves the character by this clip (asset/RootMotion.h): the travel
+//                                     is only taken out of the pose; `rootMotion hips sim y` takes out the vertical part too (row.vertical)
 //     event 0.5 Footstep            ← at this cycle fraction (0..1), play this feedback reaction
 //     -> idle if speed < 0.3 and grounded
 //   state strafe
@@ -74,6 +76,7 @@ public:
         std::vector<Point> points; // 1 = single clip, more = 1D blend (sorted by at)
         std::string blendParam, blendParam2; // blendParam2 set = 2D blend space (points are not sorted)
         std::string rootMotion;
+        bool rootSim = false, rootSimY = false; // the simulation applies the travel (`sim`), vertical too (`sim y`)
         bool loop = true;
         f32 speed = 1.0f;
         f32 blendIn = 0.15f;
@@ -128,7 +131,8 @@ void animPose(const AnimStates& states, const Skeleton& skeleton, const std::vec
 // Root motion of the last updateAnim, as a visual offset (docs/DECISIONS.md 2026-11-25): the horizontal travel of the current state's
 // rootMotion joint over that update, in skeleton space, summed over the blended clips. The pose from animPose has this travel taken out
 // (animPose strips the joint), so the character stays on the simulation position; add the delta to an asset::RootOffset (optionally through
-// a MotionWarp) and draw the model displaced by it. Zero for states without rootMotion. A fading-out state contributes nothing
+// a MotionWarp) and draw the model displaced by it. Zero for states without rootMotion and for `rootMotion <joint> sim`, where the simulation
+// moves the character. A fading-out state contributes nothing
 Vec3 animRootDelta(const AnimStates& states, const Skeleton& skeleton, const std::vector<AnimationClip>& clips, const AnimInstance& anim);
 
 } // namespace mealkit::asset
