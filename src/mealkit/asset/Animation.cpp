@@ -17,6 +17,7 @@ void framesBetween(const Skeleton& skeleton, const AnimationClip& clip, u32 f0, 
         restPose(skeleton, out);
         return;
     }
+    if (count == 0) return; // a model without a skeleton whose clips only move morph targets
     const JointPose* a = clip.frame(f0, count);
     const JointPose* b = clip.frame(f1, count);
     for (u32 j = 0; j < count; ++j) out[j] = t == 0.0f ? a[j] : lerpPose(a[j], b[j], t);
@@ -60,6 +61,22 @@ void samplePose(const Skeleton& skeleton, const AnimationClip& clip, f32 seconds
     const u32 f0 = static_cast<u32>(frame);
     const u32 f1 = std::min(f0 + 1, clip.frames - 1);
     framesBetween(skeleton, clip, f0, f1, frame - static_cast<f32>(f0), out);
+}
+
+void sampleMorphs(const AnimationClip& clip, u32 count, f32 seconds, bool loop, std::vector<f32>& out) {
+    out.clear();
+    if (count == 0 || clip.frames == 0 || clip.morphs.size() < static_cast<size_t>(clip.frames) * count) return;
+    f32 frame = 0.0f;
+    if (clip.frames > 1 && std::isfinite(seconds)) {
+        if (loop) seconds = std::fmod(std::fmod(seconds, clip.duration) + clip.duration, clip.duration);
+        frame = std::clamp(seconds * static_cast<f32>(kClipFrameRate), 0.0f, static_cast<f32>(clip.frames - 1));
+    }
+    const u32 f0 = static_cast<u32>(frame), f1 = std::min(f0 + 1, clip.frames - 1);
+    const f32 t = frame - static_cast<f32>(f0);
+    const f32* a = &clip.morphs[static_cast<size_t>(f0) * count];
+    const f32* b = &clip.morphs[static_cast<size_t>(f1) * count];
+    out.resize(count);
+    for (u32 i = 0; i < count; ++i) out[i] = lerp(a[i], b[i], t);
 }
 
 void samplePoseTick(const Skeleton& skeleton, const AnimationClip& clip, u32 tick, u32 tickRate, bool loop, std::vector<JointPose>& out) {

@@ -37,6 +37,7 @@
 #include "mealkit/asset/AnimIk.h"
 #include "mealkit/asset/AnimStates.h"
 #include "mealkit/asset/Cooked.h"
+#include "mealkit/asset/Deform.h"
 #include "mealkit/asset/NavMeshBake.h"
 #include "mealkit/asset/RootMotion.h"
 #include "mealkit/asset/SceneNavMesh.h"
@@ -66,6 +67,189 @@ using namespace mealkit;
 namespace {
 
 #if MEALKIT_ASSET_IMPORT
+// Shape keys: a face without a skeleton (glTF written here), its clip, the cooked file and the blended offsets
+TEST_CASE(asset, morph_targets) {
+    // Two triangles per lip that meet at y = 0 with the same vertices at rest; "open" moves the lower lip down (sparse accessor, like Blender writes),
+    // "smile" the upper one along z (glTF +z = MealKit -z), "nothing" is a key that moves nothing. The clip opens the mouth over a second
+    std::string bin;
+    const auto floats = [&](std::initializer_list<f32> v) {
+        const size_t at = bin.size();
+        for (f32 f : v) bin.append(reinterpret_cast<const char*>(&f), 4);
+        return at;
+    };
+    floats({-1, 0, 0, 1, 0, 0, 0, 1, 0, -1, 0, 0, 0, -1, 0, 1, 0, 0}); // 0: positions (6 vertices, 72 bytes)
+    floats({0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1});    // 72: normals
+    floats({0, 0, 0.5f, 0, 0, 0.5f, 0, 0, 0.5f, 0, 0, 0, 0, 0, 0, 0, 0, 0}); // 144: smile
+    const u16 lower[4] = {3, 4, 5, 0};
+    bin.append(reinterpret_cast<const char*>(lower), 8); // 216: open's sparse indices
+    floats({0, -1, 0, 0, -1, 0, 0, -1, 0});              // 224: and values
+    floats({0, 1});                                      // 260: key times
+    floats({0, 0, 0, 1, 0, 0});                          // 268: weights (open, smile, nothing) per key, 24 bytes
+    const std::string gltf =
+        R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0,"scale":[2,2,2]}],
+"buffers":[{"uri":"face.bin","byteLength":292}],
+"bufferViews":[{"buffer":0,"byteLength":292},{"buffer":0,"byteOffset":216,"byteLength":6},{"buffer":0,"byteOffset":224,"byteLength":36}],
+"accessors":[{"bufferView":0,"componentType":5126,"count":6,"type":"VEC3","min":[-1,-1,0],"max":[1,1,0]},
+{"bufferView":0,"byteOffset":72,"componentType":5126,"count":6,"type":"VEC3"},
+{"bufferView":0,"byteOffset":144,"componentType":5126,"count":6,"type":"VEC3"},
+{"componentType":5126,"count":6,"type":"VEC3","sparse":{"count":3,"indices":{"bufferView":1,"componentType":5123},"values":{"bufferView":2}}},
+{"componentType":5126,"count":6,"type":"VEC3"},
+{"bufferView":0,"byteOffset":260,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]},
+{"bufferView":0,"byteOffset":268,"componentType":5126,"count":6,"type":"SCALAR"}],
+"meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1},"targets":[{"POSITION":3},{"POSITION":2},{"POSITION":4}]}],
+"weights":[0,0.25,0],"extras":{"targetNames":["open","smile","nothing"]}}],
+"animations":[{"name":"talk","samplers":[{"input":5,"output":6}],"channels":[{"sampler":0,"target":{"node":0,"path":"weights"}}]}]})";
+    const std::string dir = executableDirectory() + "/test_morphs";
+    TEST_CHECK(createDirectories(dir) && writeTextFile(dir + "/face.gltf", gltf) && writeTextFile(dir + "/face.bin", bin));
+    asset::CookedModel cooked, back;
+    std::string error;
+    TEST_CHECK(asset::importModel(dir + "/face.gltf", cooked, nullptr, error));
+    TEST_CHECK(asset::readCookedModel(asset::writeCookedModel(cooked), back, error));
+    TEST_CHECK(back.morphs.size() == 2 && back.morphs[0].name == "open" && back.morphs[1].name == "smile" && back.morphs[1].rest == 0.25f);
+    TEST_CHECK(back.movedVertices == 6 && back.lods.size() == 1 && back.lods[0].vertices.size() == 6); // the lips' shared corners stay apart
+    TEST_CHECK(back.clips.size() == 1 && back.clips[0].frames == 31 && back.clips[0].morphs.size() == 62);
+    if (back.morphs.size() != 2 || back.clips.empty()) return;
+    std::vector<f32> weights;
+    asset::sampleMorphs(back.clips[0], 2, 0.5f, false, weights);
+    TEST_CHECK(weights.size() == 2 && std::abs(weights[0] - 0.5f) < 1e-3f && weights[1] == 0.0f);
+
+    asset::Model model;
+    model.morphs = back.morphs;
+    model.movedVertices = back.movedVertices;
+    asset::restMorphs(model.morphs, weights);
+    TEST_CHECK(weights[0] == 0.0f && weights[1] == 0.25f);
+    TEST_CHECK(asset::setMorph(model.morphs, weights, "open", 0.5f) && !asset::setMorph(model.morphs, weights, "ears", 1.0f));
+    asset::DeformState state;
+    asset::DeformInput in;
+    in.weights = &weights;
+    TEST_CHECK(asset::deform(model, state, in) && !state.hadPrevious);
+    u32 upper = 0, under = 0;
+    for (size_t i = 0; i < 6; ++i) { // the node's scale of 2 is in the offsets
+        const Vec3 o = state.offsets[i].position;
+        if (std::abs(o.z + 0.25f) < 1e-5f && o.y == 0.0f) ++upper;
+        if (std::abs(o.y + 1.0f) < 1e-5f && o.z == 0.0f) ++under;
+    }
+    TEST_CHECK(upper == 3 && under == 3);
+    weights = {0.0f, 0.0f};
+    in.seconds = 0.1;
+    TEST_CHECK(asset::deform(model, state, in) && state.hadPrevious); // back to rest: drawn once more for its velocity
+    in.seconds = 0.2;
+    TEST_CHECK(!asset::deform(model, state, in));
+    f32 most = 0.0f, least = 1.0f;
+    u32 blinks = 0;
+    for (int i = 0; i < 6000; ++i) {
+        const f32 b = asset::blinkWeight(i * 0.01, 5), t = asset::talkWeight(i * 0.01, 5);
+        most = std::max({most, b, t}), least = std::min({least, b, t});
+        blinks += b > 0.0f && asset::blinkWeight((i - 1) * 0.01, 5) == 0.0f ? 1 : 0;
+    }
+    TEST_CHECK(least >= 0.0f && most <= 1.0f && blinks >= 14 && blinks <= 16); // one in each 4 s of a minute
+}
+
+// Cloth: a sheet pinned at its top edge hangs, keeps its size, follows, stays off the body and the floor, and never blows up
+TEST_CASE(asset, cloth) {
+    constexpr u32 kSide = 11; // 1 m x 1 m, 10 cm cells, standing up at z = 0.3
+    asset::MeshData mesh;
+    for (u32 y = 0; y < kSide; ++y)
+        for (u32 x = 0; x < kSide; ++x) {
+            asset::Vertex v;
+            v.position = {x * 0.1f - 0.5f, 2.0f - y * 0.1f, 0.3f};
+            v.normal = {0, 0, 1};
+            v.color = (y == 0 ? 0u : 255u) << 24 | 0xFFFFFFu;
+            mesh.vertices.push_back(v);
+            mesh.skin.push_back({});
+        }
+    for (u32 y = 0; y + 1 < kSide; ++y)
+        for (u32 x = 0; x + 1 < kSide; ++x) {
+            const u32 a = y * kSide + x, b = a + 1, c = a + kSide, d = c + 1;
+            for (u32 i : {a, b, c, b, d, c}) mesh.indices.push_back(i);
+        }
+    const u32 sheet = kSide * kSide;
+    for (int i = 0; i < 32; ++i) { // the body: a column of 0.2 m radius, the same bone
+        asset::Vertex v;
+        const f32 at = static_cast<f32>(i % 8) * 0.7853982f;
+        v.position = {0.2f * std::cos(at), 0.8f + static_cast<f32>(i / 8) * 0.4f, 0.2f * std::sin(at)};
+        v.normal = {std::cos(at), 0, std::sin(at)};
+        v.material = 1;
+        mesh.vertices.push_back(v);
+        mesh.skin.push_back({});
+    }
+    std::vector<asset::MaterialData> materials(2);
+    materials[0].features = asset::kMaterialCloth;
+    materials[0].clothReach = 5.0f;
+    std::vector<asset::ClothProblem> problems;
+    asset::Model model;
+    model.cloth = asset::buildCloth(mesh, materials, true, problems);
+    TEST_CHECK(problems.empty() && model.cloth.size() == 1 && model.cloth[0].particles.size() == sheet && model.cloth[0].body.size() == 1);
+    if (model.cloth.size() != 1 || model.cloth[0].body.empty()) return;
+    TEST_CHECK(std::abs(model.cloth[0].body[0].radius - 0.2f) < 0.02f);
+    model.movedVertices = sheet;
+    std::vector<asset::BoneMatrix> palette(1, asset::BoneMatrix{{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}});
+    asset::DeformState state;
+    asset::DeformInput in;
+    in.palette = &palette;
+    in.floor = 0.0f;
+    const auto at = [&](u32 i) { return mesh.vertices[i].position + state.offsets[i].position; }; // identity skin and instance rotation
+    const auto run = [&](f32 seconds, f32 dt, auto&& each) {
+        for (f32 t = 0.0f; t < seconds; t += dt) {
+            in.seconds += dt;
+            each();
+            asset::deform(model, state, in);
+        }
+    };
+    TEST_CHECK(asset::deform(model, state, in) && lengthSq(state.offsets[60].position) < 1e-10f); // starts as modeled
+    run(4.0f, 1.0f / 60.0f, [] {});
+    TEST_CHECK(lengthSq(state.offsets[5].position) < 1e-9f);
+    const f32 hangs = length(at(sheet - 6) - at(5)); // the middle of the bottom edge under the middle of the top
+    TEST_CHECK(hangs > 0.98f && hangs < 1.05f && std::abs(at(sheet - 6).z - 0.3f) < 0.05f);
+    // Wind from the front lifts it; a slower and a faster screen give about the same picture
+    f32 depth[2] = {};
+    for (int k = 0; k < 2; ++k) {
+        state = {};
+        in.seconds = 0.0;
+        in.wind = {0, 0, 6.0f};
+        asset::deform(model, state, in);
+        f32 sum = 0.0f;
+        u32 frames = 0;
+        run(6.0f, k ? 1.0f / 144.0f : 1.0f / 30.0f, [&] {
+            if (in.seconds > 2.0) sum += at(sheet - 6).z, ++frames;
+        });
+        depth[k] = sum / static_cast<f32>(frames);
+    }
+    TEST_CHECK(depth[0] > 0.6f && std::abs(depth[0] - depth[1]) < 0.12f);
+    // Blown against the body: outside of it, and its links hold
+    in.wind = {0, 0, -8.0f};
+    run(3.0f, 1.0f / 60.0f, [] {});
+    f32 nearest = 10.0f, longest = 0.0f;
+    for (u32 i = 0; i < sheet; ++i) {
+        const Vec3 p = at(i);
+        if (p.y < 1.9f && p.y > 1.0f) nearest = std::min(nearest, std::sqrt(p.x * p.x + p.z * p.z));
+        if (i % kSide) longest = std::max(longest, length(at(i) - at(i - 1)));
+    }
+    TEST_CHECK(nearest > 0.18f && longest < 0.13f);
+    // Runs, turns, falls to the floor and is thrown 100 m away: finite and near its owner
+    in.wind = {};
+    run(3.0f, 1.0f / 60.0f, [&] {
+        in.position.x += 8.0f / 60.0f;
+        in.rotation = quatFromAxisAngle({0, 1, 0}, static_cast<f32>(in.seconds) * 6.0f);
+    });
+    in.position = {100.0f, -1.5f, 0.0f};
+    run(2.0f, 1.0f / 60.0f, [] {});
+    f32 lowest = 10.0f, farthest = 0.0f;
+    for (u32 i = kSide; i < sheet; ++i) {
+        const Vec3 p = in.position + rotate(in.rotation, at(i));
+        lowest = std::min(lowest, p.y), farthest = std::max(farthest, length(p - in.position));
+    }
+    TEST_CHECK(lowest >= 0.0f && farthest < 4.0f);
+    // The same time again moves nothing
+    const Vec3 before = state.offsets[60].position;
+    asset::deform(model, state, in);
+    TEST_CHECK(lengthSq(before - state.offsets[60].position) == 0.0f);
+    // Nothing painted: held at the top, and says so
+    for (u32 i = 0; i < sheet; ++i) mesh.vertices[i].color = 0xFFFFFFFFu;
+    model.cloth = asset::buildCloth(mesh, materials, true, problems);
+    TEST_CHECK(problems.size() == 1 && model.cloth[0].particles[3].reach == 0.0f && model.cloth[0].particles[40].reach > 0.0f);
+}
+
 TEST_CASE(asset, cooked_assets) {
     // Import → cooked bytes → read back gives the same model (shipping reads only this), and the loaded model matches the source path
     asset::CookedModel cooked;

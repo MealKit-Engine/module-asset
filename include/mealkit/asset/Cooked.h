@@ -2,6 +2,7 @@
 
 #include "mealkit/asset/Animation.h"
 #include "mealkit/asset/Cutscene.h"
+#include "mealkit/asset/Deform.h"
 #include "mealkit/asset/MeshData.h"
 #include "mealkit/asset/ModelGpu.h"
 
@@ -33,6 +34,9 @@ struct CookedModel {
     std::vector<MaterialNotes> notes; // one per material (names, meshes, what loading ignored)
     std::vector<CompressedTexture> textures;
     std::vector<MeshData> lods; // lods[0] full detail
+    std::vector<MorphTarget> morphs;
+    std::vector<ClothPart> cloth;
+    u32 movedVertices = 0; // Model::movedVertices
 };
 
 std::string writeCookedModel(const CookedModel& model);

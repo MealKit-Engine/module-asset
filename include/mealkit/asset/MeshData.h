@@ -38,6 +38,13 @@ struct BoneMatrix {
 };
 static_assert(sizeof(BoneMatrix) == 48);
 
+// What moves one vertex in the bind pose, before the skin: blend shapes and cloth (asset/Deform.h). The renderer reads it per vertex
+struct VertexOffset {
+    Vec3 position;
+    Vec3 normal; // added to the vertex's normal, then normalized
+};
+static_assert(sizeof(VertexOffset) == 24);
+
 struct MeshData {
     std::vector<Vertex> vertices;
     std::vector<u32> indices; // with fewer than 65536 vertices, uploaded to the GPU as 16-bit
@@ -77,6 +84,9 @@ inline constexpr u32 kMaterialSubsurface = 512u;
 // Extras "mealkit_water" = wave height (m, turns the feature on), "mealkit_waterWaveLength", "mealkit_waterWaveSpeed", "mealkit_waterFoamWidth", "mealkit_waterDeepColor",
 // "mealkit_waterDepth", "mealkit_waterNormalTiling", "mealkit_waterFlow", "mealkit_waterReflection", "mealkit_waterFoam"; the base color is the shallow color and opacity; view only
 inline constexpr u32 kMaterialWater = 1024u;
+// Cloth (asset/Cloth.h): capes, flags, banners. The vertices swing on the CPU, view only. Extras "mealkit_cloth" = how far (m) a vertex painted with
+// alpha 1 may leave its animated place (alpha 0 = pinned), "mealkit_clothStiffness", "mealkit_clothDamping", "mealkit_clothWind"
+inline constexpr u32 kMaterialCloth = 2048u;
 
 struct MaterialData {
     f32 baseColor[4] = {1, 1, 1, 1}; // linear
@@ -113,6 +123,11 @@ struct MaterialData {
     f32 terrainRoughness[4] = {0.9f, 0.9f, 0.35f, 0.85f};
     f32 terrainRules[4] = {0.35f, -1000.0f, 0.6f, 0.06f}; // rock slope start (1 - normal y) → layer 3, wet height (world y) → layer 2,
                                                           // wet band (m), bump height (m)
+    // kMaterialCloth only (the renderer doesn't read them)
+    f32 clothReach = 1.0f;     // m at vertex alpha 1
+    f32 clothStiffness = 0.2f; // against bending, 0 (silk) .. 1 (leather)
+    f32 clothDamping = 1.0f;   // how fast swinging dies out (per second)
+    f32 clothWind = 1.0f;      // how much wind and the air of its own movement push it
 };
 
 // What the importer knows about a material besides what is drawn (cooked with the model, shown on the [Materials] page of [Look Dev])

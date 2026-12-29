@@ -9,7 +9,7 @@ namespace {
 constexpr u32 kModelMagic = 0x444D4B4Du;  // "MKMD"
 constexpr u32 kCameraMagic = 0x434D4B4Du; // "MKMC"
 // Bumped when a layout below or a written struct changes (sizes are checked too, so a struct change without a bump still fails safely)
-constexpr u32 kModelVersion = 5; // 2: material notes, 3: surface shader name, 4: its parameter values, 5: texture paths
+constexpr u32 kModelVersion = 6; // 2: material notes, 3: surface shader name, 4: its parameter values, 5: texture paths, 6: morph targets and cloth
 constexpr u32 kCameraVersion = 1;
 
 struct Writer {
@@ -108,6 +108,7 @@ std::string writeCookedModel(const CookedModel& m) {
         w.pod(c.frames);
         w.pod(c.duration);
         w.array(c.poses);
+        w.array(c.morphs);
     }
     w.array(m.materials);
     w.pod(static_cast<u32>(m.notes.size()));
@@ -140,6 +141,25 @@ std::string writeCookedModel(const CookedModel& m) {
         w.array(mesh.indices);
         w.array(mesh.skin);
     }
+    w.pod(m.movedVertices);
+    w.pod(static_cast<u32>(m.morphs.size()));
+    for (const MorphTarget& t : m.morphs) {
+        w.text(t.name);
+        w.pod(t.rest);
+        w.array(t.deltas);
+    }
+    w.pod(static_cast<u32>(m.cloth.size()));
+    for (const ClothPart& c : m.cloth) {
+        w.pod(c.stiffness);
+        w.pod(c.damping);
+        w.pod(c.wind);
+        w.array(c.particles);
+        w.array(c.stretch);
+        w.array(c.bend);
+        w.array(c.triangles);
+        w.array(c.vertices);
+        w.array(c.body);
+    }
     return std::move(w.out);
 }
 
@@ -170,6 +190,7 @@ bool readCookedModel(std::string_view bytes, CookedModel& m, std::string& error)
         r.pod(c.frames);
         r.pod(c.duration);
         r.array(c.poses);
+        r.array(c.morphs);
         m.clips.push_back(std::move(c));
     }
     r.array(m.materials);
@@ -216,6 +237,29 @@ bool readCookedModel(std::string_view bytes, CookedModel& m, std::string& error)
         r.array(mesh.indices);
         r.array(mesh.skin);
         m.lods.push_back(std::move(mesh));
+    }
+    r.pod(m.movedVertices);
+    r.pod(n);
+    for (u32 i = 0; i < n && r.ok; ++i) {
+        MorphTarget t;
+        r.text(t.name);
+        r.pod(t.rest);
+        r.array(t.deltas);
+        m.morphs.push_back(std::move(t));
+    }
+    r.pod(n);
+    for (u32 i = 0; i < n && r.ok; ++i) {
+        ClothPart c;
+        r.pod(c.stiffness);
+        r.pod(c.damping);
+        r.pod(c.wind);
+        r.array(c.particles);
+        r.array(c.stretch);
+        r.array(c.bend);
+        r.array(c.triangles);
+        r.array(c.vertices);
+        r.array(c.body);
+        m.cloth.push_back(std::move(c));
     }
     if (!r.ok || r.at != bytes.size() || m.lods.empty()) return error = "damaged cooked model", false;
     return true;
