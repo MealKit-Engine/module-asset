@@ -42,6 +42,7 @@ struct AnimationClip {
     u32 frames = 0;               // at least 1 (last frame = length)
     f32 duration = 0.0f;          // seconds = (frames - 1) / kClipFrameRate
     std::vector<JointPose> poses; // frames × joint count
+    std::vector<f32> morphs;      // frames × morph target count of the model, in its order (empty: the clip moves none)
     const JointPose* frame(u32 f, u32 jointCount) const { return &poses[static_cast<size_t>(f) * jointCount]; }
 };
 
@@ -52,6 +53,8 @@ void samplePose(const Skeleton& skeleton, const AnimationClip& clip, f32 seconds
 void samplePoseTick(const Skeleton& skeleton, const AnimationClip& clip, u32 tick, u32 tickRate, bool loop, std::vector<JointPose>& out);
 // Blend two poses (weight 0 = a, 1 = b). Crossfade
 void blendPoses(const std::vector<JointPose>& a, const std::vector<JointPose>& b, f32 weight, std::vector<JointPose>& out);
+// Morph target weights of the clip at a time (count = the model's targets), like samplePose. Empty if the clip moves none
+void sampleMorphs(const AnimationClip& clip, u32 count, f32 seconds, bool loop, std::vector<f32>& out);
 // Rest pose
 void restPose(const Skeleton& skeleton, std::vector<JointPose>& out);
 // Joint world matrices (glTF space, row vectors, including the root node transform)

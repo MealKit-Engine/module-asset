@@ -170,6 +170,25 @@ void statePose(const AnimStates::State& s, const Skeleton& skeleton, const std::
     if (s.rootSimY && joint >= 0) out[static_cast<size_t>(joint)].translation.y = skeleton.joints[static_cast<size_t>(joint)].rest.translation.y;
 }
 
+void stateMorphs(const AnimStates::State& s, const std::vector<MorphTarget>& targets, const std::vector<AnimationClip>& clips, f32 phase,
+                 f32 blend, f32 blend2, std::vector<f32>& out) {
+    thread_local std::vector<Weight> weights;
+    thread_local std::vector<f32> sample;
+    out.assign(targets.size(), 0.0f);
+    weightsOf(s, blend, blend2, weights); // their sum is 1
+    f32 rest = 1.0f;
+    for (const Weight& w : weights) {
+        const AnimationClip* clip = clipOf(clips, s.points[w.point]);
+        if (!clip) continue;
+        sampleMorphs(*clip, static_cast<u32>(targets.size()), phase * clip->duration, s.loop, sample);
+        if (sample.empty()) continue;
+        for (size_t i = 0; i < out.size(); ++i) out[i] += sample[i] * w.weight;
+        rest -= w.weight;
+    }
+    if (rest > 1e-4f)
+        for (size_t i = 0; i < out.size(); ++i) out[i] += targets[i].rest * rest;
+}
+
 } // namespace
 
 void AnimParams::set(std::string_view name, f32 value) {
@@ -418,6 +437,19 @@ void animPose(const AnimStates& states, const Skeleton& skeleton, const std::vec
     thread_local std::vector<JointPose> before;
     statePose(s.states[anim.from], skeleton, clips, anim.fromPhase, anim.fromBlend, anim.fromBlend2, before);
     blendPoses(before, out, anim.fade, out);
+}
+
+void animMorphs(const AnimStates& states, const std::vector<MorphTarget>& targets, const std::vector<AnimationClip>& clips,
+                const AnimInstance& anim, std::vector<f32>& out) {
+    restMorphs(targets, out);
+    if (targets.empty() || anim.set < 0 || static_cast<u32>(anim.set) >= states.setCount()) return;
+    const AnimStates::Set& s = states.set(static_cast<u32>(anim.set));
+    if (anim.state >= s.states.size()) return;
+    stateMorphs(s.states[anim.state], targets, clips, anim.phase, anim.blend, anim.blend2, out);
+    if (anim.fade >= 1.0f || anim.from >= s.states.size()) return;
+    thread_local std::vector<f32> before;
+    stateMorphs(s.states[anim.from], targets, clips, anim.fromPhase, anim.fromBlend, anim.fromBlend2, before);
+    for (size_t i = 0; i < out.size(); ++i) out[i] = lerp(before[i], out[i], anim.fade);
 }
 
 Vec3 animRootDelta(const AnimStates& states, const Skeleton& skeleton, const std::vector<AnimationClip>& clips, const AnimInstance& anim) {

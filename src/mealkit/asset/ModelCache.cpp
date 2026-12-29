@@ -109,6 +109,10 @@ const FeatureKey kFeatureKeys[] = {
     {"waterFlow", "Water detail scroll (repeats per second)", kMaterialWater, false, offsetof(MaterialData, waterSurface[1]), false},
     {"waterReflection", "Water reflection strength", kMaterialWater, false, offsetof(MaterialData, waterSurface[2]), false},
     {"waterFoam", "Water foam strength (0..1)", kMaterialWater, false, offsetof(MaterialData, waterSurface[3]), false},
+    {"cloth", "Cloth reach (m, vertex alpha)", kMaterialCloth, false, offsetof(MaterialData, clothReach)},
+    {"clothStiffness", "Cloth stiffness (0 silk .. 1 leather)", kMaterialCloth, false, offsetof(MaterialData, clothStiffness), false},
+    {"clothDamping", "Cloth damping (per second)", kMaterialCloth, false, offsetof(MaterialData, clothDamping), false},
+    {"clothWind", "Cloth wind (1 = normal)", kMaterialCloth, false, offsetof(MaterialData, clothWind), false},
 };
 
 const char* featureName(u32 feature) {
@@ -118,6 +122,7 @@ const char* featureName(u32 feature) {
            : feature == kMaterialGlow  ? "glow"
            : feature == kMaterialSubsurface ? "subsurface"
            : feature == kMaterialWater ? "water"
+           : feature == kMaterialCloth ? "cloth"
                                                : "dissolve";
 }
 
@@ -245,7 +250,10 @@ std::string modelSchemaJson() {
                  "textureInputs": ["Base Color", "Normal", "Metallic", "Roughness", "Emission Color"], "alphaClip": true},
     "skinning": true,
     "maxJoints": )" + std::to_string(kMaxJoints) + R"(,
-    "animation": true
+    "animation": true,
+    "morphTargets": true,
+    "maxMorphTargets": )" + std::to_string(kMaxMorphTargets) + R"(,
+    "maxMovedVertices": )" + std::to_string(kDeformedVertexBudget) + R"(
   },
   "materialFeatures": [)" + featuresJson() + R"(],
   "modelKinds": {
@@ -490,6 +498,9 @@ bool ModelCache::finish(const std::string& path, Prepared& in, Model& out) {
     model.skeleton = std::move(cooked.skeleton);
     model.clips = std::move(cooked.clips);
     model.materials = static_cast<u32>(cooked.materials.size());
+    model.morphs = std::move(cooked.morphs);
+    model.cloth = std::move(cooked.cloth);
+    model.movedVertices = cooked.movedVertices;
 
     // Textures → materials → vertex material indices into the renderer tables
     std::vector<u32> textureIds(cooked.textures.size(), kNoTexture);
@@ -537,9 +548,11 @@ bool ModelCache::finish(const std::string& path, Prepared& in, Model& out) {
     model.kind = modelKind(path);
     if (model.skinned())
         MEALKIT_INFO("Model %s: %u triangles, skinned (%u joints, %zu clips)", path.c_str(), model.triangles[0], model.bones, model.clips.size());
-    else
+    else if (!model.deforms())
         MEALKIT_INFO("Model %s: %u triangles, %u LOD(s)%s", path.c_str(), model.triangles[0], model.lodCount,
                      model.lodCount > 1 ? "" : " (too simple to reduce)");
+    if (model.deforms())
+        MEALKIT_INFO("Model %s: %zu morph target(s), %zu cloth(s), %u moving vertices", path.c_str(), model.morphs.size(), model.cloth.size(), model.movedVertices);
     out = std::move(model);
     return true;
 }
