@@ -38,6 +38,7 @@
 #include "mealkit/asset/AnimStates.h"
 #include "mealkit/asset/Cooked.h"
 #include "mealkit/asset/Deform.h"
+#include "mealkit/asset/Fracture.h"
 #include "mealkit/asset/NavMeshBake.h"
 #include "mealkit/asset/RootMotion.h"
 #include "mealkit/asset/SceneNavMesh.h"
@@ -143,6 +144,90 @@ TEST_CASE(asset, morph_targets) {
         blinks += b > 0.0f && asset::blinkWeight((i - 1) * 0.01, 5) == 0.0f ? 1 : 0;
     }
     TEST_CHECK(least >= 0.0f && most <= 1.0f && blinks >= 14 && blinks <= 16); // one in each 4 s of a minute
+}
+
+// A mouth's shape goes into the keys a face has: five vowels, a jaw with lips, or one that opens
+TEST_CASE(asset, mouth_shapes) {
+    const auto face = [](std::initializer_list<const char*> names) {
+        std::vector<asset::MorphTarget> targets;
+        for (const char* n : names) targets.push_back({n, 0.0f, {}});
+        return targets;
+    };
+    const asset::MouthShape m{0.8f, 0.1f, 0.0f, 0.2f, 0.0f, 0.5f};
+    std::vector<f32> w;
+    TEST_CHECK(asset::setMouth(face({"blink", "oh", "ee", "ou", "ih", "aa"}), w, m));
+    TEST_CHECK(w.size() == 6 && w[0] == 0.0f && w[1] == 0.5f && w[2] == 0.0f && w[3] == 0.2f && w[5] == 0.1f);
+    w.clear();
+    TEST_CHECK(asset::setMouth(face({"viseme_aa", "viseme_O"}), w, m) && w[0] == 0.1f && w[1] == 0.5f);
+    w.clear();
+    TEST_CHECK(asset::setMouth(face({"jawOpen", "mouthFunnel", "mouthPucker"}), w, m) && w[0] > 0.2f && w[0] < 0.6f && w[1] > w[2] && w[2] > 0.0f);
+    w.clear();
+    TEST_CHECK(asset::setMouth(face({"smile", "mouthOpen"}), w, m) && w[0] == 0.0f && w[1] > 0.4f && w[1] < 0.8f);
+    struct Other { // audio's
+        f32 open = 0.6f, a = 0.0f, i = 0.0f, u = 0.0f, e = 0.0f, o = 0.0f;
+    };
+    TEST_CHECK(asset::setMouth(face({"mouthOpen"}), w, Other{}) && w[0] == 0.6f); // no vowel known: how far alone
+    TEST_CHECK(!asset::setMouth(face({"smile"}), w, m));
+    f32 used[5] = {};
+    for (int n = 0; n < 600; ++n) {
+        const asset::MouthShape t = asset::talkShape(n * 0.05, 3);
+        TEST_CHECK(t.open == asset::talkWeight(n * 0.05, 3) && std::abs(t.a + t.i + t.u + t.e + t.o - t.open) < 1e-6f);
+        used[0] += t.a, used[1] += t.i, used[2] += t.u, used[3] += t.e, used[4] += t.o;
+    }
+    for (f32 u : used) TEST_CHECK(u > 1.0f);
+}
+
+// A model that breaks: two halves of a box marked as pieces, with and without the whole box beside them. The pieces stay out of the whole mesh,
+// survive cooking, load with their materials, and become the shape the simulation breaks
+TEST_CASE(asset, model_pieces) {
+    std::string bin;
+    const auto put = [&](const void* data, size_t bytes) { bin.append(static_cast<const char*>(data), bytes); };
+    const f32 corners[24] = {0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0, 0, 0, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1}; // a 1 m cube at 0..1
+    const u16 faces[36] = {0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6, 0, 1, 5, 0, 5, 4, 2, 6, 7, 2, 7, 3, 0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5};
+    put(corners, sizeof(corners));
+    put(faces, sizeof(faces));
+    const auto gltf = [](const char* nodes, const char* roots) {
+        return std::string(R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":)") + roots + R"(}],"nodes":)" + nodes + R"(,
+"buffers":[{"uri":"cube.bin","byteLength":168}],
+"bufferViews":[{"buffer":0,"byteLength":96},{"buffer":0,"byteOffset":96,"byteLength":72}],
+"accessors":[{"bufferView":0,"componentType":5126,"count":8,"type":"VEC3","min":[0,0,0],"max":[1,1,1]},
+{"bufferView":1,"componentType":5123,"count":36,"type":"SCALAR"}],
+"materials":[{"name":"skin"},{"name":"core","pbrMetallicRoughness":{"baseColorFactor":[1,0,0,1]}}],
+"meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1,"material":0}]},{"primitives":[{"attributes":{"POSITION":0},"indices":1,"material":1}]}]})";
+    };
+    const std::string dir = executableDirectory() + "/test_pieces";
+    TEST_CHECK(createDirectories(dir + "/assets/models") && writeTextFile(dir + "/cube.bin", bin));
+    TEST_CHECK(writeTextFile(dir + "/both.gltf", gltf(R"([{"mesh":0,"scale":[2,1,1]},{"name":"left","mesh":1,"extras":{"mealkit_piece": 1}},
+{"name":"right","translation":[1,0,0],"extras":{"other":2,"mealkit_piece":true},"children":[3]},{"mesh":1},{"mesh":0,"extras":{"mealkit_piece":0},"translation":[0,5,0]}])",
+                                                      "[0,1,2,4]")));
+    TEST_CHECK(writeTextFile(dir + "/alone.gltf", gltf(R"([{"mesh":0,"extras":{"mealkit_piece":1}},{"mesh":1,"translation":[1,0,0],"extras":{"mealkit_piece":1}}])", "[0,1]")));
+    asset::CookedModel both, alone, back;
+    std::string error;
+    TEST_CHECK(asset::importModel(dir + "/both.gltf", both, nullptr, error) && asset::importModel(dir + "/alone.gltf", alone, nullptr, error));
+    TEST_CHECK(both.pieces.size() == 2 && alone.pieces.size() == 2);
+    TEST_CHECK(both.lods[0].indices.size() == 72 && alone.lods[0].indices.size() == 72); // the box and the node that says 0; both pieces together
+    const std::string bytes = asset::writeCookedModel(both);
+    TEST_CHECK(asset::readCookedModel(bytes, back, error) && back.pieces.size() == 2);
+    if (back.pieces.size() != 2) return;
+    TEST_CHECK(back.pieces[0].name == "left" && back.pieces[1].name == "right" && back.pieces[1].mesh.indices == both.pieces[1].mesh.indices);
+    TEST_CHECK(back.pieces[0].center.x == 0.5f && back.pieces[1].center.x == 1.5f && std::abs(back.pieces[1].volume - 1.0f) < 1e-5f);
+    TEST_CHECK(back.pieces[1].hullPoints.size() == 8 && std::abs(back.pieces[1].hullPoints[0].x) == 0.5f);
+
+    PackWriter w;
+    w.add(std::string("assets/models/pieces.glb") + asset::kCookedModelSuffix, bytes);
+    TEST_CHECK(w.write(dir + "/p.pak", error) && mountPack(dir + "/p.pak", error));
+    {
+        asset::ModelCache models;
+        const asset::Model* m = models.get("models/pieces.glb");
+        TEST_CHECK(m && m->pieces.size() == 2 && m->pieces[1].triangles == 12);
+        if (m) {
+            const sim::BreakShape shape = asset::breakShape(*m);
+            TEST_CHECK(shape.pieces.size() == 2 && shape.hull.size() == m->hullPoints.size() && shape.pieces[1].points.size() == 8);
+            TEST_CHECK(shape.pieces[0].center.x == 0.5f && shape.pieces[0].volume == m->pieces[0].volume);
+        }
+    }
+    unmountPacks();
+    removeFile(dir + "/p.pak");
 }
 
 // Cloth: a sheet pinned at its top edge hangs, keeps its size, follows, stays off the body and the floor, and never blows up

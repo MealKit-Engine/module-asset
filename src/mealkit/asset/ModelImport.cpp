@@ -235,7 +235,23 @@ void appendPrimitive(const cgltf_primitive& prim, const cgltf_mesh& owner, const
     }
 }
 
-void visitNode(const cgltf_node* node, MeshData& out, bool& hadNormals, Materials& materials, const SkinState* skin, Morphs& morphs) {
+// Blender's object property "mealkit_piece" (any number but 0) in the node's extras: this object and those under it are one piece of a model
+// that breaks (Model::pieces), not part of the whole one
+bool isPiece(const cgltf_node& node) {
+    const char* at = node.extras.data ? std::strstr(node.extras.data, "\"mealkit_piece\"") : nullptr;
+    if (!at) return false;
+    at += std::strlen("\"mealkit_piece\"");
+    while (*at == ' ' || *at == ':' || *at == '\t' || *at == '\n' || *at == '\r') ++at;
+    return std::strncmp(at, "true", 4) == 0 || std::strtof(at, nullptr) != 0.0f;
+}
+
+// pieces: where to list the nodes that are pieces instead of reading them (nullptr: reads all, for a piece itself)
+void visitNode(const cgltf_node* node, MeshData& out, bool& hadNormals, Materials& materials, const SkinState* skin, Morphs& morphs,
+               std::vector<const cgltf_node*>* pieces) {
+    if (pieces && isPiece(*node)) {
+        pieces->push_back(node);
+        return;
+    }
     if (node->mesh) {
         f32 world[16];
         cgltf_node_transform_world(node, world);
@@ -248,7 +264,7 @@ void visitNode(const cgltf_node* node, MeshData& out, bool& hadNormals, Material
         for (cgltf_size i = 0; i < node->mesh->primitives_count; ++i)
             appendPrimitive(node->mesh->primitives[i], *node->mesh, world, out, hadNormals, materials, skin, rigid, morphs);
     }
-    for (cgltf_size i = 0; i < node->children_count; ++i) visitNode(node->children[i], out, hadNormals, materials, skin, morphs);
+    for (cgltf_size i = 0; i < node->children_count; ++i) visitNode(node->children[i], out, hadNormals, materials, skin, morphs, pieces);
 }
 
 // glTF column-major matrix → row vector convention Mat4 (memory as is: column i becomes row i)
@@ -465,6 +481,53 @@ void optimizeVertices(std::vector<V>& in, std::vector<u32>& indices) {
     in = std::move(vertices);
 }
 
+// The pieces of a model that breaks. Without other meshes the whole model is all of them together
+void readPieces(const std::string& path, const std::vector<const cgltf_node*>& nodes, MeshData& whole, bool& hadNormals, Materials& materials,
+                bool skinned, std::vector<CookedPiece>& out) {
+    if (nodes.empty()) return;
+    if (skinned) {
+        MEALKIT_WARN("Model %s: pieces are for models without a skeleton (ignored)", path.c_str());
+        return;
+    }
+    if (nodes.size() > kMaxPieces) MEALKIT_WARN("Model %s: %zu pieces, only the first %u are used", path.c_str(), nodes.size(), kMaxPieces);
+    const bool alone = whole.indices.empty();
+    for (const cgltf_node* node : nodes) {
+        if (out.size() >= kMaxPieces) break;
+        CookedPiece p;
+        p.name = node->name ? node->name : "piece" + std::to_string(out.size());
+        bool normals = true;
+        Morphs none;
+        visitNode(node, p.mesh, normals, materials, nullptr, none, nullptr);
+        if (p.mesh.indices.empty()) continue;
+        if (!normals) computeNormals(p.mesh);
+        if (alone) {
+            const u32 base = static_cast<u32>(whole.vertices.size());
+            whole.vertices.insert(whole.vertices.end(), p.mesh.vertices.begin(), p.mesh.vertices.end());
+            for (u32 i : p.mesh.indices) whole.indices.push_back(base + i);
+        }
+        Vec3 lo = p.mesh.vertices[0].position, hi = lo;
+        for (const Vertex& v : p.mesh.vertices) {
+            lo = {std::min(lo.x, v.position.x), std::min(lo.y, v.position.y), std::min(lo.z, v.position.z)};
+            hi = {std::max(hi.x, v.position.x), std::max(hi.y, v.position.y), std::max(hi.z, v.position.z)};
+        }
+        p.center = (lo + hi) * 0.5f;
+        for (Vertex& v : p.mesh.vertices) v.position = v.position - p.center;
+        // Before optimization, like the whole model's hull: the same numbers on every PC
+        f32 six = 0.0f;
+        for (size_t i = 0; i + 2 < p.mesh.indices.size(); i += 3)
+            six += dot(p.mesh.vertices[p.mesh.indices[i]].position,
+                       cross(p.mesh.vertices[p.mesh.indices[i + 1]].position, p.mesh.vertices[p.mesh.indices[i + 2]].position));
+        p.volume = std::fabs(six) / 6.0f;
+        for (const Vertex& v : p.mesh.vertices) { // corners once each: a cut face shares its corners with its neighbors
+            if (p.hullPoints.size() >= kMaxHullPoints) break;
+            if (std::none_of(p.hullPoints.begin(), p.hullPoints.end(), [&](const Vec3& h) { return lengthSq(h - v.position) < 1e-10f; })) p.hullPoints.push_back(v.position);
+        }
+        optimizeVertices(p.mesh.vertices, p.mesh.indices);
+        out.push_back(std::move(p));
+    }
+    if (alone) hadNormals = true; // each piece has its own already
+}
+
 struct SkinnedVertex {
     Vertex v;
     SkinWeights s;
@@ -623,13 +686,15 @@ bool importModel(const std::string& path, CookedModel& model, TextureCompressor 
             if (!clip.morphs.empty()) model.clips.push_back(std::move(clip));
         }
     const SkinState* skin = model.skeleton.valid() ? &skinState : nullptr;
+    std::vector<const cgltf_node*> pieceNodes;
     const cgltf_scene* sceneNode = data->scene ? data->scene : (data->scenes_count ? &data->scenes[0] : nullptr);
     if (sceneNode) {
-        for (cgltf_size i = 0; i < sceneNode->nodes_count; ++i) visitNode(sceneNode->nodes[i], mesh, hadNormals, materials, skin, morphs);
+        for (cgltf_size i = 0; i < sceneNode->nodes_count; ++i) visitNode(sceneNode->nodes[i], mesh, hadNormals, materials, skin, morphs, &pieceNodes);
     } else {
         for (cgltf_size i = 0; i < data->nodes_count; ++i)
-            if (!data->nodes[i].parent) visitNode(&data->nodes[i], mesh, hadNormals, materials, skin, morphs);
+            if (!data->nodes[i].parent) visitNode(&data->nodes[i], mesh, hadNormals, materials, skin, morphs, &pieceNodes);
     }
+    readPieces(path, pieceNodes, mesh, hadNormals, materials, skin != nullptr, model.pieces);
 
     // Materials and their textures (compressed here, uploaded by ModelCache). Vertex material stays the index into model.materials
     model.notes.resize(materials.list.size());

@@ -253,7 +253,8 @@ std::string modelSchemaJson() {
     "animation": true,
     "morphTargets": true,
     "maxMorphTargets": )" + std::to_string(kMaxMorphTargets) + R"(,
-    "maxMovedVertices": )" + std::to_string(kDeformedVertexBudget) + R"(
+    "maxMovedVertices": )" + std::to_string(kDeformedVertexBudget) + R"(,
+    "maxPieces": )" + std::to_string(kMaxPieces) + R"(
   },
   "materialFeatures": [)" + featuresJson() + R"(],
   "modelKinds": {
@@ -544,6 +545,12 @@ bool ModelCache::finish(const std::string& path, Prepared& in, Model& out) {
         model.triangles[i] = static_cast<u32>(lods[i].indices.size() / 3);
         if (m_gpu) model.lods[i] = m_gpu->createMesh(lods[i]);
     }
+    for (CookedPiece& p : cooked.pieces) {
+        ModelPiece piece{std::move(p.name), p.center, p.volume, std::move(p.hullPoints), kNoMesh, static_cast<u32>(p.mesh.indices.size() / 3)};
+        for (Vertex& v : p.mesh.vertices) v.material = v.material < remap.size() ? remap[v.material] : 0;
+        if (m_gpu) piece.mesh = m_gpu->createMesh(p.mesh);
+        model.pieces.push_back(std::move(piece));
+    }
     model.valid = true;
     model.kind = modelKind(path);
     if (model.skinned())
@@ -551,6 +558,7 @@ bool ModelCache::finish(const std::string& path, Prepared& in, Model& out) {
     else if (!model.deforms())
         MEALKIT_INFO("Model %s: %u triangles, %u LOD(s)%s", path.c_str(), model.triangles[0], model.lodCount,
                      model.lodCount > 1 ? "" : " (too simple to reduce)");
+    if (!model.pieces.empty()) MEALKIT_INFO("Model %s: breaks into %zu pieces", path.c_str(), model.pieces.size());
     if (model.deforms())
         MEALKIT_INFO("Model %s: %zu morph target(s), %zu cloth(s), %u moving vertices", path.c_str(), model.morphs.size(), model.cloth.size(), model.movedVertices);
     out = std::move(model);
@@ -733,6 +741,13 @@ u64 ModelCache::hashModels(const scene::Scene& scene) {
         if (model) h.bytes(model->hullPoints.data(), model->hullPoints.size() * sizeof(Vec3));
         h.add(model ? static_cast<u64>(model->collisionTriangles.size()) : ~0ull);
         if (model) h.bytes(model->collisionTriangles.data(), model->collisionTriangles.size() * sizeof(Vec3));
+        if (!model) continue;
+        for (const ModelPiece& p : model->pieces) { // nothing for models without: their hash is what it was
+            h.add(p.center);
+            h.add(p.volume);
+            h.add(static_cast<u64>(p.hullPoints.size()));
+            h.bytes(p.hullPoints.data(), p.hullPoints.size() * sizeof(Vec3));
+        }
     }
     return h.value;
 }

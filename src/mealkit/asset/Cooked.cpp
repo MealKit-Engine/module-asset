@@ -9,7 +9,7 @@ namespace {
 constexpr u32 kModelMagic = 0x444D4B4Du;  // "MKMD"
 constexpr u32 kCameraMagic = 0x434D4B4Du; // "MKMC"
 // Bumped when a layout below or a written struct changes (sizes are checked too, so a struct change without a bump still fails safely)
-constexpr u32 kModelVersion = 6; // 2: material notes, 3: surface shader name, 4: its parameter values, 5: texture paths, 6: morph targets and cloth
+constexpr u32 kModelVersion = 7; // 2: material notes, 3: surface shader name, 4: its parameter values, 5: texture paths, 6: morph targets and cloth, 7: pieces
 constexpr u32 kCameraVersion = 1;
 
 struct Writer {
@@ -160,6 +160,15 @@ std::string writeCookedModel(const CookedModel& m) {
         w.array(c.vertices);
         w.array(c.body);
     }
+    w.pod(static_cast<u32>(m.pieces.size()));
+    for (const CookedPiece& p : m.pieces) {
+        w.text(p.name);
+        w.pod(p.center);
+        w.pod(p.volume);
+        w.array(p.hullPoints);
+        w.array(p.mesh.vertices);
+        w.array(p.mesh.indices);
+    }
     return std::move(w.out);
 }
 
@@ -260,6 +269,17 @@ bool readCookedModel(std::string_view bytes, CookedModel& m, std::string& error)
         r.array(c.vertices);
         r.array(c.body);
         m.cloth.push_back(std::move(c));
+    }
+    r.pod(n);
+    for (u32 i = 0; i < n && r.ok; ++i) {
+        CookedPiece p;
+        r.text(p.name);
+        r.pod(p.center);
+        r.pod(p.volume);
+        r.array(p.hullPoints);
+        r.array(p.mesh.vertices);
+        r.array(p.mesh.indices);
+        m.pieces.push_back(std::move(p));
     }
     if (!r.ok || r.at != bytes.size() || m.lods.empty()) return error = "damaged cooked model", false;
     return true;
