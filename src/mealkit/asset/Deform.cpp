@@ -55,6 +55,47 @@ f32 talkWeight(f64 seconds, u32 seed) {
     return wide < 0.15f ? 0.0f : (0.35f + 0.65f * wide) * std::sin(in * 3.14159265f);
 }
 
+MouthShape talkShape(f64 seconds, u32 seed) {
+    MouthShape m;
+    m.open = talkWeight(seconds, seed);
+    const u32 n = static_cast<u32>(std::max(seconds, 0.0) * 5.0 + random01(7u, seed) * 64.0); // the same syllable as talkWeight
+    f32* const vowels[5] = {&m.a, &m.i, &m.u, &m.e, &m.o};
+    *vowels[std::min(static_cast<u32>(random01(n, seed + 101u) * 5.0f), 4u)] = m.open;
+    return m;
+}
+
+bool setMouth(const std::vector<MorphTarget>& targets, std::vector<f32>& weights, const MouthShape& mouth) {
+    MouthShape m = mouth;
+    if (m.a + m.i + m.u + m.e + m.o <= 0.0f) m.a = m.open; // only how far
+    static constexpr const char* kVowelNames[][5] = {
+        {"aa", "ih", "ou", "ee", "oh"},
+        {"A", "I", "U", "E", "O"},
+        {"a", "i", "u", "e", "o"},
+        {"viseme_aa", "viseme_I", "viseme_U", "viseme_E", "viseme_O"},
+        {"vrc.v_aa", "vrc.v_ih", "vrc.v_ou", "vrc.v_e", "vrc.v_oh"},
+        {"Fcl_MTH_A", "Fcl_MTH_I", "Fcl_MTH_U", "Fcl_MTH_E", "Fcl_MTH_O"},
+        {"\xE3\x81\x82", "\xE3\x81\x84", "\xE3\x81\x86", "\xE3\x81\x88", "\xE3\x81\x8A"}, // hiragana a i u e o
+    };
+    const f32 values[5] = {m.a, m.i, m.u, m.e, m.o};
+    for (const auto& names : kVowelNames) {
+        if (findMorph(targets, names[0]) < 0) continue;
+        for (size_t v = 0; v < 5; ++v) setMorph(targets, weights, names[v], values[v]);
+        return true;
+    }
+    // One jaw, and lips that round or widen: how much of each a vowel takes
+    const f32 jaw = std::min(m.a + 0.65f * m.o + 0.6f * m.e + 0.3f * m.i + 0.3f * m.u, 1.0f);
+    if (findMorph(targets, "mouthFunnel") >= 0 && setMorph(targets, weights, "jawOpen", jaw * 0.7f)) { // fully open is a scream
+        setMorph(targets, weights, "mouthFunnel", 0.8f * m.o);
+        setMorph(targets, weights, "mouthPucker", 0.9f * m.u);
+        setMorph(targets, weights, "mouthStretchLeft", 0.6f * m.i + 0.4f * m.e);
+        setMorph(targets, weights, "mouthStretchRight", 0.6f * m.i + 0.4f * m.e);
+        return true;
+    }
+    for (const char* name : {"mouthOpen", "mouth_open", "MouthOpen", "jawOpen"})
+        if (setMorph(targets, weights, name, jaw)) return true;
+    return false;
+}
+
 bool deform(const Model& model, DeformState& state, const DeformInput& in) {
     const u32 count = model.movedVertices;
     if (count == 0) {

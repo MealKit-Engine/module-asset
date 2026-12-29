@@ -41,6 +41,22 @@ bool setMorph(const std::vector<MorphTarget>& targets, std::vector<f32>& weights
 f32 blinkWeight(f64 seconds, u32 seed);
 f32 talkWeight(f64 seconds, u32 seed);
 
+// Lips: how far open, and how much of that is the shape of each vowel (as in father, see, too, bed, go; together they are `open`).
+// From a voice line: audio::Engine::mouthShape, mouthShapeOf. Without a recording: talkShape, talkWeight with a vowel for each syllable
+struct MouthShape {
+    f32 open = 0.0f;
+    f32 a = 0.0f, i = 0.0f, u = 0.0f, e = 0.0f, o = 0.0f;
+};
+MouthShape talkShape(f64 seconds, u32 seed);
+// Puts it into the shape keys of the model's mouth, found by the names that other programs give them: five vowels (VRM aa ih ou ee oh or A I U E O,
+// viseme_aa.., vrc.v_aa.., Fcl_MTH_A.., MMD), jawOpen with mouthFunnel, mouthPucker and mouthStretch (ARKit), or one key that opens it (mouthOpen).
+// false: the model has none of them
+bool setMouth(const std::vector<MorphTarget>& targets, std::vector<f32>& weights, const MouthShape& mouth);
+template <class Shape> // audio::MouthShape: the two modules don't know each other
+bool setMouth(const std::vector<MorphTarget>& targets, std::vector<f32>& weights, const Shape& m) {
+    return setMouth(targets, weights, MouthShape{m.open, m.a, m.i, m.u, m.e, m.o});
+}
+
 // One drawn model's moving vertices, kept between frames
 struct DeformState {
     std::vector<VertexOffset> offsets, previous; // the model's first movedVertices; previous: one frame before (motion blur, TAA)
