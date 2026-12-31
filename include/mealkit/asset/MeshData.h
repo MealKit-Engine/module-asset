@@ -113,6 +113,11 @@ struct MaterialData {
     f32 glowFlicker = 0.0f; // 0 = smooth sine pulse, 1 = random flicker
     f32 subsurfaceWrap = 0.5f;                    // kMaterialSubsurface: how far past the terminator the light wraps (0..1)
     f32 subsurfaceTint[3] = {1.0f, 0.35f, 0.25f}; // linear color of the wrapped light
+    // Read only with physically based shading (project setting physicalShading; not terrain or water)
+    u32 occlusionTexture = kNoTexture; // R = ambient occlusion (glTF occlusionTexture, often the metallicRoughness one)
+    f32 occlusionStrength = 1.0f;
+    f32 clearcoat = 0.0f;              // 0..1: a clear lacquer layer on top (car paint, glazed ceramics)
+    f32 clearcoatRoughness = 0.1f;
     // kMaterialWater only (baseColor = shallow color and opacity, roughness, normalScale = detail normal strength, normalTexture = detail normals)
     f32 waterDeepColor[3] = {0.01f, 0.05f, 0.07f}; // linear color the water takes with depth
     f32 waterDepth = 2.0f;                         // meters of water for the deep color to reach about 63%
