@@ -3,10 +3,10 @@
 @format module 1
 type engine
 name asset
-version 0.21.0
-engine 0.9
+version 0.22.0
+engine 0.9.78
 kind sim
 layer core
-requires data 0.1 physics 0.5 scene 0.4.1 sim 0.9
+requires data 0.1 physics 0.6 scene 0.4.1 sim 0.9
 tags asset
 summary Models, mesh and material data, animation, cutscenes, terrain, cooking, navmesh bake, models that break

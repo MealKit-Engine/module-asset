@@ -2,6 +2,7 @@
 
 #include "mealkit/asset/Animation.h"
 #include "mealkit/asset/Budget.h"
+#include "mealkit/asset/CollisionImport.h"
 #include "mealkit/asset/Deform.h"
 #include "mealkit/asset/MeshData.h"
 #include "mealkit/asset/ModelGpu.h"
@@ -62,6 +63,7 @@ struct Model {
     u32 triangles[kMaxLods] = {};
     Vec3 boundsMin, boundsMax;    // model space (MealKit coordinates: left-handed, y up)
     std::vector<Vec3> hullPoints; // for the physics convex hull
+    ModelCollision collision;     // what objects with this model collide with (<model>.import; asset/ModelCollision.h makes the body)
     // Full-detail triangles for physics mesh collision (physics::PhysicsWorld::createMesh): 3 corners each, model space, outward winding
     // (cross(b - a, c - a) points out). Canonical order (each triangle starts at its smallest corner, triangles sorted), so the same file
     // gives the same list whatever order the cooker's optimizer left them in. Leaves out kMaterialNoCollide materials, has kMaterialDoubleSided
@@ -178,7 +180,7 @@ public:
         Scatter scatter;
     };
     ScatterEntry& scatter(const std::string& path);
-    // Hash of the simulation data of the models the scene references: physics hull points and terrain heightmaps
+    // Hash of the simulation data of the models the scene references: physics hull points, collision import settings and terrain heightmaps
     // (combined with scene.contentHash() for connection checks; visual meshes, textures and materials aren't included, so platform cooking doesn't change it).
     u64 hashModels(const scene::Scene& scene);
 

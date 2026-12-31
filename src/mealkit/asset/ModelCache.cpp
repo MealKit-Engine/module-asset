@@ -35,6 +35,13 @@ namespace {
 // Physics mesh triangles from a mesh (Model::collisionTriangles): kMaterialNoCollide and degenerate ones dropped, kMaterialDoubleSided
 // ones added both ways round, each rotated to start at its smallest corner
 // (winding kept), then sorted
+// A source model's change stamp: its write time, mixed with its import settings' when it has them
+unsigned long long fileStamp(const std::string& file) {
+    if (file.empty()) return 0;
+    const unsigned long long time = fileWriteTime(file), settings = fileWriteTime(file + kImportSuffix);
+    return settings == 0 ? time : time ^ (settings * 0x9E3779B97F4A7C15ull | 1ull);
+}
+
 bool lessPoint(const Vec3& a, const Vec3& b) { return a.x != b.x ? a.x < b.x : a.y != b.y ? a.y < b.y : a.z < b.z; }
 
 void collisionTriangles(const MeshData& mesh, const std::vector<MaterialData>& materials, std::vector<Vec3>& out) {
@@ -448,7 +455,7 @@ u32 ModelCache::pump(f64 budgetMs) {
 void ModelCache::prepare(const std::string& path, Prepared& out) {
     const std::string file = resolve(path);
     const std::string cookedFile = file.empty() ? resolve(path + kCookedModelSuffix) : std::string();
-    out.time = file.empty() && cookedFile.empty() ? 0 : fileWriteTime(file.empty() ? cookedFile : file);
+    out.time = !file.empty() && cookedFile.empty() ? fileStamp(file) : cookedFile.empty() ? 0 : fileWriteTime(cookedFile);
     out.imported = cookedFile.empty() && !file.empty();
     if (!cookedFile.empty()) {
         std::string bytes;
@@ -494,6 +501,7 @@ bool ModelCache::finish(const std::string& path, Prepared& in, Model& out) {
     model.boundsMin = cooked.boundsMin;
     model.boundsMax = cooked.boundsMax;
     model.hullPoints = std::move(cooked.hullPoints);
+    model.collision = std::move(cooked.collision);
     model.collisionTriangles = std::move(in.collision);
     model.bones = cooked.bones;
     model.skeleton = std::move(cooked.skeleton);
@@ -597,8 +605,11 @@ std::vector<std::string> ModelCache::reloadChanged() {
     std::vector<std::string> changed;
     for (auto& [path, model] : m_models) {
         std::string file = resolve(path);
-        if (file.empty()) file = resolve(path + kCookedModelSuffix);
-        const unsigned long long time = file.empty() ? 0 : fileWriteTime(file);
+        unsigned long long time = fileStamp(file);
+        if (file.empty()) {
+            file = resolve(path + kCookedModelSuffix);
+            time = file.empty() ? 0 : fileWriteTime(file);
+        }
         if (time == m_fileTimes[path]) continue;
         if (load(path, *model)) changed.push_back(path);
     }
@@ -742,6 +753,11 @@ u64 ModelCache::hashModels(const scene::Scene& scene) {
         h.add(model ? static_cast<u64>(model->collisionTriangles.size()) : ~0ull);
         if (model) h.bytes(model->collisionTriangles.data(), model->collisionTriangles.size() * sizeof(Vec3));
         if (!model) continue;
+        if (model->collision.kind != CollisionKind::Hull) { // nothing without import settings: their hash is what it was
+            h.add(static_cast<u64>(model->collision.kind));
+            h.add(static_cast<u64>(model->collision.primitives.size()));
+            h.bytes(model->collision.primitives.data(), model->collision.primitives.size() * sizeof(CollisionPrimitive));
+        }
         for (const ModelPiece& p : model->pieces) { // nothing for models without: their hash is what it was
             h.add(p.center);
             h.add(p.volume);
