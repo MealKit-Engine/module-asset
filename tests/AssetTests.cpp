@@ -11,6 +11,7 @@
 #include "mealkit/core/Log.h"
 #include "mealkit/core/Memory.h"
 #include "mealkit/core/Random.h"
+#include "mealkit/asset/MaterialInstance.h"
 #include "mealkit/asset/Animation.h"
 #if MEALKIT_TEST_FRONT // front end (bug reports, audio): not in the Linux/macOS headless build
 #include "mealkit/platform/ProcessPool.h"
@@ -294,6 +295,18 @@ TEST_CASE(asset, material_variant) {
     TEST_CHECK(models.reloadChanged().size() == 1);
     const std::set<u16> again{static_cast<u16>(models.get(paint)->materialInfo[0].gpuIndex)};
     TEST_CHECK(again != only && models.withMaterial(model, paint + "#red #2") == red && gpu.meshes[red->lods[0]] == again);
+}
+
+TEST_CASE(asset, material_instance_text) {
+    asset::MaterialInstance m;
+    std::string error;
+    TEST_CHECK(asset::parseMaterialInstance("@format material 1\r\nbase a.glb#red #2\nbaseColor 1 0 0 1\nroughness 0.25\n", m, error));
+    TEST_CHECK(m.base == "a.glb#red #2" && m.baseColor && m.roughness && !m.metallic && !m.emissive);
+    asset::MaterialData d;
+    d.metallic = 0.5f;
+    asset::applyMaterialInstance(m, d);
+    TEST_CHECK(d.baseColor[1] == 0.0f && d.roughness == 0.25f && d.metallic == 0.5f);
+    TEST_CHECK(!asset::parseMaterialInstance("base a.glb#red\n", m, error) && !asset::parseMaterialInstance("@format material 1\n", m, error));
 }
 
 // Import settings (<model>.import): parsing, the content hash, cooking and the bodies made from them

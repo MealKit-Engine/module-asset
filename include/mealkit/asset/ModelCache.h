@@ -41,6 +41,9 @@ struct MaterialInfo {
     std::vector<std::string> ignored;  // what loading ignored (English)
     u32 gpuIndex = 0;                  // the renderer's material table index (vertex material of the lods; 0 without a renderer)
     u32 gpuTextures[4] = {kNoTexture, kNoTexture, kNoTexture, kNoTexture}; // renderer texture indices of the four slots (terrain layers)
+    u32 gpuOcclusionTexture = kNoTexture;    // the same for data.occlusionTexture
+    std::string surface;                     // its surface shader ("" = none) and the values it gives it (material instances)
+    std::vector<SurfaceValue> surfaceValues;
 };
 
 // One piece of a model that breaks (Blender objects with the custom property "mealkit_piece", which the Blender add-on's Cut into Pieces makes).
@@ -142,7 +145,8 @@ public:
     // The model at path drawn with one material of a model file (scene::kMaterialField, "<model file>.glb#<material name>"): its meshes (lods and
     // pieces) with every vertex on that material. For drawing only. Made on first request by reading the model's file again (mesh data isn't kept
     // after upload), then cached; the address stays and reloadChanged rebuilds it. get(path) itself when material is empty, without a renderer, or
-    // when the file or material isn't there (warns once)
+    // when the file or material isn't there (warns once). material may also be a material instance file ("materials/red.material",
+    // asset/MaterialInstance.h): its base material with its own factors over it, on a renderer material of its own that reloadChanged updates
     const Model* withMaterial(const std::string& path, const std::string& material);
 
     // Streaming (docs/DECISIONS.md 2026-12-16 "Async asset streaming"), for drawing only. With setStreaming(true), view() returns a model that is
@@ -218,6 +222,15 @@ private:
         std::unique_ptr<Model> model; // invalid: the model is drawn as it is
     };
     void buildVariant(const std::string& path, const std::string& material, Model& out);
+    // A material instance file and the renderer material made from it (kept and updated in place when the file or its base changes)
+    struct Instance {
+        std::string base;   // its "base" line ("" when the file couldn't be read)
+        u32 gpuIndex = 0;
+        bool made = false;  // there is a renderer material
+        bool surface = false;
+        unsigned long long time = 0;
+    };
+    bool readInstance(const std::string& path, Instance& out);
     bool m_streaming = false;
     std::vector<std::unique_ptr<Pending>> m_pending; // in request order
     std::unordered_map<std::string, std::unique_ptr<ScatterEntry>> m_scatters;
@@ -235,6 +248,7 @@ private:
     std::unordered_map<std::string, std::unique_ptr<Model>> m_models;
     std::unordered_map<std::string, std::unordered_map<std::string, MaterialVariant>> m_variants; // material → model path
     std::unordered_map<std::string, unsigned long long> m_fileTimes;
+    std::unordered_map<std::string, Instance> m_instances; // by instance file
     ModelKindSettings m_kinds[kModelKindCount] = {kDefaultKindSettings[0], kDefaultKindSettings[1], kDefaultKindSettings[2]};
 };
 
