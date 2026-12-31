@@ -515,7 +515,7 @@ bool ModelCache::finish(const std::string& path, Prepared& in, Model& out) {
     if (m_gpu)
         for (size_t i = 0; i < cooked.materials.size(); ++i) {
             MaterialData md = cooked.materials[i];
-            for (u32* t : {&md.baseColorTexture, &md.normalTexture, &md.metallicRoughnessTexture, &md.emissiveTexture})
+            for (u32* t : {&md.baseColorTexture, &md.normalTexture, &md.metallicRoughnessTexture, &md.emissiveTexture, &md.occlusionTexture})
                 *t = *t < textureIds.size() ? textureIds[*t] : kNoTexture;
             remap[i] = static_cast<u16>(m_gpu->createMaterial(md));
             if (i < cooked.notes.size() && !cooked.notes[i].surface.empty()) m_gpu->setMaterialSurface(remap[i], cooked.notes[i].surface, cooked.notes[i].surfaceValues);

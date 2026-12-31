@@ -418,14 +418,12 @@ void warnUnsupported(const std::string& path, const cgltf_material& m, std::vect
         ignored.push_back(std::string(what) + " is not supported (ignored)");
     };
     if (m.has_pbr_specular_glossiness) warn("specular-glossiness");
-    if (m.has_clearcoat) warn("clearcoat");
     if (m.has_transmission || m.has_diffuse_transmission || m.has_volume) warn("transmission");
     if (m.has_sheen) warn("sheen");
     if (m.has_iridescence) warn("iridescence");
     if (m.has_anisotropy) warn("anisotropy");
     if (m.has_specular || m.has_ior) warn("specular / IOR");
     if (m.unlit) warn("KHR_materials_unlit");
-    if (m.occlusion_texture.texture) warn("occlusion texture");
     const cgltf_texture_view* views[] = {&m.pbr_metallic_roughness.base_color_texture,
                                          &m.pbr_metallic_roughness.metallic_roughness_texture, &m.normal_texture, &m.emissive_texture};
     for (const cgltf_texture_view* v : views)
@@ -745,6 +743,12 @@ bool importModel(const std::string& path, CookedModel& model, TextureCompressor 
                 md.emissiveTexture = texture(m->emissive_texture, TextureUsage::Color);
                 md.normalTexture = texture(m->normal_texture, TextureUsage::Normal);
                 md.normalScale = m->normal_texture.scale;
+                md.occlusionTexture = texture(m->occlusion_texture, TextureUsage::Linear);
+                if (m->occlusion_texture.texture) md.occlusionStrength = m->occlusion_texture.scale;
+                if (m->has_clearcoat) {
+                    md.clearcoat = m->clearcoat.clearcoat_factor;
+                    md.clearcoatRoughness = m->clearcoat.clearcoat_roughness_factor;
+                }
                 if (m->alpha_mode == cgltf_alpha_mode_mask) md.alphaCutoff = std::max(m->alpha_cutoff, 1e-3f);
                 if (m->alpha_mode == cgltf_alpha_mode_blend) md.features |= kMaterialBlend;
                 if (m->double_sided) md.features |= kMaterialDoubleSided;
