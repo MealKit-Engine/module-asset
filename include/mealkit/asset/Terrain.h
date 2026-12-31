@@ -44,7 +44,8 @@ f32 raycastTerrain(const Heightmap& map, Vec3 center, Vec3 size, Vec3 origin, Ve
 
 // ---------------------------------------------------------------- View: layer weights (splat map)
 // RGBA8 PNG over the same box (view only, not in the content hash): R, G, B, A = weights of terrain layers 0..3 (TerrainFields::layers).
-// Like the heightmap, the image's top row is the +z edge. Any square size; sampled bilinearly at each vertex
+// Like the heightmap, the image's top row is the +z edge. Any square size; sampled bilinearly at each vertex.
+// A second map of the same form (TerrainFields::splatmap2) holds layers 4..7; the renderer reads it per pixel
 struct Splatmap {
     u32 size = 0;
     std::vector<u32> texels; // grid order like Heightmap (z = 0 at the -z edge), RGBA8 little endian (R in the low byte)

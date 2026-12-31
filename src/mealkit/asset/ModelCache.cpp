@@ -755,6 +755,10 @@ void ModelCache::applyTerrainLook(Terrain& t, const scene::TerrainFields& f) {
     h.bytes(f.layers.data(), f.layers.size() + 1);
     h.bytes(f.splatmap.data(), f.splatmap.size() + 1);
     for (f32 v : {f.tiling0, f.tiling1, f.tiling2, f.tiling3, f.rockSlope, f.wetHeight, f.wetBand, f.bump}) h.add(v);
+    h.bytes(f.splatmap2.data(), f.splatmap2.size() + 1);
+    for (f32 v : {f.tiling4, f.tiling5, f.tiling6, f.tiling7}) h.add(v);
+    const std::string splat2File = f.splatmap2.empty() ? std::string() : resolve(f.splatmap2);
+    h.add(static_cast<u64>(splat2File.empty() ? 0 : fileWriteTime(splat2File)));
     const std::string splatFile = f.splatmap.empty() ? std::string() : resolve(f.splatmap);
     const unsigned long long splatTime = splatFile.empty() ? 0 : fileWriteTime(splatFile);
     h.add(static_cast<u64>(splatTime));
@@ -777,17 +781,47 @@ void ModelCache::applyTerrainLook(Terrain& t, const scene::TerrainFields& f) {
     MaterialData md;
     md.features = kMaterialTerrain;
     md.roughness = 0.9f;
+    if (!splat2File.empty()) {
+        Splatmap second;
+        std::string error;
+        if (!loadSplatmap(splat2File, second, error)) {
+            MEALKIT_WARN("Terrain %s splat map %s: %s", t.path.c_str(), f.splatmap2.c_str(), error.c_str());
+        } else {
+            CompressedTexture texture;
+            texture.width = texture.height = second.size;
+            texture.mipLevels = 1;
+            texture.format = TextureFormat::Rgba8Unorm;
+            texture.data.resize(second.texels.size() * sizeof(u32)); // rows from the -z edge, as the shader reads them
+            std::memcpy(texture.data.data(), second.texels.data(), texture.data.size());
+            Hasher texels;
+            texels.bytes(texture.data.data(), texture.data.size());
+            // The renderer has no texture deletion here: a new one only when the weights changed (an edited file while running)
+            if (t.splat2Texture == kNoTexture || t.splat2Hash != texels.value || t.splat2Size != second.size) {
+                t.splat2Texture = m_gpu->createTexture(texture);
+                t.splat2Hash = texels.value;
+                t.splat2Size = second.size;
+            }
+            md.terrainSplat2 = t.splat2Texture;
+            md.terrainSplat2Size = t.splat2Size;
+        }
+    }
     if (layers && layers->valid) {
         u32* slots[4] = {&md.baseColorTexture, &md.normalTexture, &md.metallicRoughnessTexture, &md.emissiveTexture};
         for (size_t i = 0; i < 4 && i < layers->materialInfo.size(); ++i) {
             *slots[i] = layers->materialInfo[i].gpuTextures[0];
             md.terrainRoughness[i] = layers->materialInfo[i].data.roughness;
         }
+        for (size_t i = 4; i < 8 && i < layers->materialInfo.size(); ++i) { // used with splatmap2 only
+            md.terrainTextures2[i - 4] = layers->materialInfo[i].gpuTextures[0];
+            md.terrainRoughness2[i - 4] = layers->materialInfo[i].data.roughness;
+        }
     } else if (!f.layers.empty()) {
         MEALKIT_WARN("Terrain %s: layer material %s not loaded", t.path.c_str(), f.layers.c_str());
     }
     const f32 tiling[4] = {f.tiling0, f.tiling1, f.tiling2, f.tiling3};
     for (int i = 0; i < 4; ++i) md.terrainTiling[i] = std::max(tiling[i], 0.05f);
+    const f32 tiling2[4] = {f.tiling4, f.tiling5, f.tiling6, f.tiling7};
+    for (int i = 0; i < 4; ++i) md.terrainTiling2[i] = std::max(tiling2[i], 0.05f);
     md.terrainRules[0] = f.rockSlope;
     md.terrainRules[1] = f.wetHeight;
     md.terrainRules[2] = f.wetBand;

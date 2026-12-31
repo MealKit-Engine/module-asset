@@ -128,6 +128,13 @@ struct MaterialData {
     f32 terrainRoughness[4] = {0.9f, 0.9f, 0.35f, 0.85f};
     f32 terrainRules[4] = {0.35f, -1000.0f, 0.6f, 0.06f}; // rock slope start (1 - normal y) → layer 3, wet height (world y) → layer 2,
                                                           // wet band (m), bump height (m)
+    // Layers 4..7, only with terrainSplat2 (without it the terrain has four layers): terrainSplat2 = their weights over the box
+    // (square RGBA8 linear, one mip, row 0 = the -z edge; terrainSplat2Size texels per side), read per pixel at the mesh's uv
+    u32 terrainSplat2 = kNoTexture;
+    u32 terrainSplat2Size = 0;
+    u32 terrainTextures2[4] = {kNoTexture, kNoTexture, kNoTexture, kNoTexture}; // base color (A height)
+    f32 terrainTiling2[4] = {4.0f, 4.0f, 4.0f, 4.0f};
+    f32 terrainRoughness2[4] = {0.9f, 0.9f, 0.9f, 0.9f};
     // kMaterialCloth only (the renderer doesn't read them)
     f32 clothReach = 1.0f;     // m at vertex alpha 1
     f32 clothStiffness = 0.2f; // against bending, 0 (silk) .. 1 (leather)
@@ -166,12 +173,12 @@ enum class TextureUsage : u8 {
 };
 
 // Block-compressed texture formats. Same values as rhi::Format (render checks it), so cooked models store them unchanged
-enum class TextureFormat : u8 { Bc7Unorm = 3, Bc7Srgb = 4, Bc5Unorm = 5 };
+enum class TextureFormat : u8 { Rgba8Unorm = 1, Bc7Unorm = 3, Bc7Srgb = 4, Bc5Unorm = 5 }; // Rgba8Unorm: terrain layer weights only
 
 struct CompressedTexture {
     u32 width = 0, height = 0, mipLevels = 0;
     TextureFormat format = TextureFormat::Bc7Unorm;
-    std::vector<u8> data; // from mip 0, 16 bytes per 4x4 block each (rhi::textureMipBytes, rhi::TextureInit)
+    std::vector<u8> data; // from mip 0, 16 bytes per 4x4 block each (Rgba8Unorm: 4 bytes per texel) (rhi::textureMipBytes, rhi::TextureInit)
 };
 
 } // namespace mealkit::asset
