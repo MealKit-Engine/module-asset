@@ -1,5 +1,6 @@
 // Unit tests of the asset module, built into the engine's mealkit_tests (engine repo builds only; docs/ENGINE_MODULES.md "Tests").
 //   mealkit_tests --only asset
+#include <set>
 #include <limits>
 #include <atomic>
 
@@ -229,6 +230,70 @@ TEST_CASE(asset, model_pieces) {
     }
     unmountPacks();
     removeFile(dir + "/p.pak");
+}
+
+namespace {
+// Keeps the materials each uploaded mesh's vertices are on
+struct RecordingGpu final : asset::ModelGpu {
+    std::vector<std::set<u16>> meshes;
+    u32 materials = 0;
+    asset::MeshId createMesh(const asset::MeshData& mesh) override {
+        std::set<u16> used;
+        for (const asset::Vertex& v : mesh.vertices) used.insert(v.material);
+        meshes.push_back(used);
+        return static_cast<asset::MeshId>(meshes.size() - 1);
+    }
+    void replaceMesh(asset::MeshId, const asset::MeshData&) override {}
+    u32 createMaterial(const asset::MaterialData&) override { return ++materials; }
+    u32 createTexture(const asset::CompressedTexture&) override { return asset::kNoTexture; }
+    asset::TextureCompressor textureCompressor() const override { return nullptr; }
+    u32 createEnvironment(const std::string&, std::string&) override { return 0; }
+    u32 createProbe(const std::string&, std::string&) override { return 0; }
+    u32 createLut(const std::string&, std::string&) override { return 0; }
+};
+} // namespace
+
+// A model drawn with one material of another file (the object's material field): every vertex on it, the model itself unchanged
+TEST_CASE(asset, material_variant) {
+    const std::string dir = executableDirectory() + "/test_material";
+    const f32 corners[9] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    TEST_CHECK(createDirectories(dir) && writeTextFile(dir + "/tri.bin", std::string(reinterpret_cast<const char*>(corners), sizeof(corners))));
+    const auto gltf = [](const char* materials, int primitives) {
+        std::string prims = R"({"attributes":{"POSITION":0},"material":0})";
+        if (primitives == 2) prims += R"(,{"attributes":{"POSITION":0},"material":1})";
+        return std::string(R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"buffers":[{"uri":"tri.bin","byteLength":36}],
+"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+"materials":)") + materials + R"(,"meshes":[{"primitives":[)" + prims + "]}]}";
+    };
+    const std::string model = dir + "/two.gltf", paint = dir + "/paint.gltf";
+    TEST_CHECK(writeTextFile(model, gltf(R"([{"name":"a"},{"name":"b"}])", 2)) && writeTextFile(paint, gltf(R"([{"name":"red #2"}])", 1)));
+
+    asset::ModelCache headless;
+    TEST_CHECK(headless.withMaterial(model, paint + "#red #2") == headless.get(model));
+
+    RecordingGpu gpu;
+    asset::ModelCache models;
+    models.setGpu(&gpu);
+    const asset::Model* base = models.get(model);
+    TEST_CHECK(base && gpu.meshes[base->lods[0]].size() == 2);
+    if (!base) return;
+    TEST_CHECK(models.withMaterial(model, "") == base && models.withMaterial(model, "nonsense") == base);
+    TEST_CHECK(models.withMaterial(model, paint + "#blue") == base);
+
+    const asset::Model* red = models.withMaterial(model, paint + "#red #2");
+    const asset::Model* source = models.get(paint);
+    TEST_CHECK(red && source && red != base && red->lodCount == base->lodCount);
+    if (!red || !source || red == base) return;
+    const std::set<u16> only{static_cast<u16>(source->materialInfo[0].gpuIndex)};
+    for (u32 i = 0; i < red->lodCount; ++i) TEST_CHECK(gpu.meshes[red->lods[i]] == only);
+    TEST_CHECK(gpu.meshes[base->lods[0]].size() == 2 && models.withMaterial(model, paint + "#red #2") == red);
+
+    // A reread material file: the same variant, on the new material
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    TEST_CHECK(writeTextFile(paint, gltf(R"([{"name":"red #2","doubleSided":true}])", 1)));
+    TEST_CHECK(models.reloadChanged().size() == 1);
+    const std::set<u16> again{static_cast<u16>(models.get(paint)->materialInfo[0].gpuIndex)};
+    TEST_CHECK(again != only && models.withMaterial(model, paint + "#red #2") == red && gpu.meshes[red->lods[0]] == again);
 }
 
 // Import settings (<model>.import): parsing, the content hash, cooking and the bodies made from them
@@ -703,6 +768,61 @@ TEST_CASE(asset, terrain_heightmap) {
     TEST_CHECK(lod0.vertices.size() == 33 * 33 + 4 * 33 && lod1.vertices.size() == 17 * 17 + 4 * 17);
 }
 #endif
+
+TEST_CASE(asset, terrain_holes) {
+    // Gray + alpha, 8 bit, 3x3: alpha 0 at the middle. The same heights without alpha load with no holes and the same hash as ever
+    const u8 cut[] = {0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x03,
+                      0x00, 0x00, 0x00, 0x03, 0x08, 0x04, 0x00, 0x00, 0x00, 0xfc, 0x21, 0x7d, 0x34, 0x00, 0x00, 0x00, 0x13, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x70, 0xf8, 0x0f, 0x82, 0x0c, 0x40, 0x82, 0x01, 0x42, 0x01, 0x21, 0x00, 0x68, 0x85, 0x0a, 0x39, 0x12, 0x60, 0xef, 0x6e, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82};
+    asset::Heightmap small;
+    std::string error;
+    TEST_CHECK(asset::decodeHeightmap(cut, sizeof(cut), small, error) && small.size == 3 && small.hasHoles());
+    TEST_CHECK(small.hole(1, 1) && !small.hole(0, 0) && small.at(0, 0) == 0x4040);
+    asset::Heightmap solid = small;
+    solid.holes.clear();
+    TEST_CHECK(solid.hash() == asset::flatHeightmap(3, 0x4040).hash() && small.hash() != solid.hash());
+
+    // A hole in the middle of a flat 32 x 32 m terrain: queries, rays, meshes and collision agree
+    asset::Heightmap map = asset::flatHeightmap(33, 32768);
+    map.holes.assign(map.samples.size(), 0);
+    for (u32 z = 14; z <= 18; ++z)
+        for (u32 x = 14; x <= 18; ++x) map.holes[z * 33 + x] = 1;
+    const Vec3 center{}, size{32.0f, 10.0f, 32.0f};
+    f32 y = 0.0f;
+    TEST_CHECK(!asset::terrainHeightAt(map, center, size, 0.3f, 0.2f, &y) && asset::terrainHeightAt(map, center, size, 8.0f, 8.0f, &y));
+    TEST_CHECK(asset::raycastTerrain(map, center, size, {0.3f, 20.0f, 0.2f}, {0.0f, -1.0f, 0.0f}, 100.0f) < 0.0f);
+    TEST_CHECK(std::fabs(asset::raycastTerrain(map, center, size, {8.0f, 20.0f, 8.0f}, {0.0f, -1.0f, 0.0f}, 100.0f) - 20.0f) < 0.01f);
+    // Slanting down through the hole and on under the ground: nothing is hit
+    TEST_CHECK(asset::raycastTerrain(map, center, size, {-2.0f, 2.0f, 0.2f}, normalize(Vec3{1.0f, -1.0f, 0.0f}), 100.0f) < 0.0f);
+    physics::PhysicsWorld w;
+    w.init(64, 1);
+    std::vector<f32> heights;
+    asset::terrainHeights(map, size.y, heights);
+    physics::BodyDesc d;
+    TEST_CHECK(w.createHeightField(heights.data(), map.size, size * -0.5f, 1.0f, 1.0f, d) != physics::kInvalidBody);
+    physics::RayHit hit;
+    TEST_CHECK(!w.castRay({0.3f, 20.0f, 0.2f}, {0.0f, -40.0f, 0.0f}, hit));
+    TEST_CHECK(w.castRay({8.0f, 20.0f, 8.0f}, {0.0f, -40.0f, 0.0f}, hit));
+    std::vector<Vec3> solidTriangles;
+    w.staticTriangles(solidTriangles);
+    render::MeshData mesh, coarse;
+    asset::buildTerrainChunk(map, size, 0, 0, 0, mesh);
+    asset::buildTerrainChunk(map, size, 0, 0, 2, coarse); // holes: full detail at every LOD
+    TEST_CHECK(mesh.indices == coarse.indices && solidTriangles.size() < 32 * 32 * 6);
+    // Neither has a triangle on a hole sample; 36 cells around the hole lose 70 of their triangles (Jolt's list may repeat some)
+    for (const Vec3& p : solidTriangles) TEST_CHECK(!map.hole(static_cast<u32>(std::lround(p.x + 16.0f)), static_cast<u32>(std::lround(p.z + 16.0f))));
+    TEST_CHECK(mesh.indices.size() == (32 * 32 * 2 - 70) * 3 + 4 * 32 * 12); // surface + skirts
+    w.shutdown();
+
+    // All hole: nothing to stand on, and still a mesh the renderer takes
+    map.holes.assign(map.samples.size(), 1);
+    asset::terrainHeights(map, size.y, heights);
+    w.init(64, 1);
+    w.createHeightField(heights.data(), map.size, size * -0.5f, 1.0f, 1.0f, d);
+    TEST_CHECK(!w.castRay({8.0f, 20.0f, 8.0f}, {0.0f, -40.0f, 0.0f}, hit));
+    asset::buildTerrainChunk(map, size, 0, 0, 0, mesh);
+    TEST_CHECK(mesh.indices.size() == 3);
+    w.shutdown();
+}
 
 #if MEALKIT_TEST_UI
 

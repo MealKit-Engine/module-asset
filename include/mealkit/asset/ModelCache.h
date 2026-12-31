@@ -129,6 +129,12 @@ public:
     // Always synchronous: the simulation reads hullPoints and collisionTriangles of the models it uses through this at match start
     const Model* get(const std::string& path);
 
+    // The model at path drawn with one material of a model file (scene::kMaterialField, "<model file>.glb#<material name>"): its meshes (lods and
+    // pieces) with every vertex on that material. For drawing only. Made on first request by reading the model's file again (mesh data isn't kept
+    // after upload), then cached; the address stays and reloadChanged rebuilds it. get(path) itself when material is empty, without a renderer, or
+    // when the file or material isn't there (warns once)
+    const Model* withMaterial(const std::string& path, const std::string& material);
+
     // Streaming (docs/DECISIONS.md 2026-12-16 "Async asset streaming"), for drawing only. With setStreaming(true), view() returns a model that is
     // ready and otherwise nullptr after queueing it: the file is read and parsed on a worker (inline in pump() without workers, one model per call),
     // and pump() does the GPU uploads. Without streaming (the default, and the editor), view() is get(). A path get() already loaded is ready at once
@@ -198,6 +204,10 @@ private:
     static void prepare(const std::string& path, Prepared& out);
     bool finish(const std::string& path, Prepared& in, Model& out);
     bool load(const std::string& path, Model& out);
+    struct MaterialVariant {
+        std::unique_ptr<Model> model; // invalid: the model is drawn as it is
+    };
+    void buildVariant(const std::string& path, const std::string& material, Model& out);
     bool m_streaming = false;
     std::vector<std::unique_ptr<Pending>> m_pending; // in request order
     std::unordered_map<std::string, std::unique_ptr<ScatterEntry>> m_scatters;
@@ -213,6 +223,7 @@ private:
     u32 m_probeLimit = 8;
     MeshId m_box = 0xFFFFFFFFu;
     std::unordered_map<std::string, std::unique_ptr<Model>> m_models;
+    std::unordered_map<std::string, std::unordered_map<std::string, MaterialVariant>> m_variants; // material → model path
     std::unordered_map<std::string, unsigned long long> m_fileTimes;
     ModelKindSettings m_kinds[kModelKindCount] = {kDefaultKindSettings[0], kDefaultKindSettings[1], kDefaultKindSettings[2]};
 };
