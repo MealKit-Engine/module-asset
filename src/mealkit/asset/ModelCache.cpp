@@ -1,6 +1,7 @@
 #include "mealkit/asset/ModelCache.h"
 
 #include "mealkit/asset/Cooked.h"
+#include "mealkit/asset/MaterialInstance.h"
 #include "mealkit/core/Hash.h"
 #include "mealkit/core/Log.h"
 #include "mealkit/core/Profile.h"
@@ -359,6 +360,74 @@ u32 ModelCache::probe(const std::string& probePath) {
     return entry.id;
 }
 
+// Material instance files (asset/MaterialInstance.h)
+namespace {
+
+// Exactly `count` finite numbers
+bool numbers(const std::string& text, f32* out, int count) {
+    const char* p = text.c_str();
+    for (int i = 0; i < count; ++i) {
+        char* end = nullptr;
+        out[i] = std::strtof(p, &end); // strtof: Apple's libc++ has no float std::from_chars
+        if (end == p || !std::isfinite(out[i])) return false;
+        p = end;
+    }
+    while (*p == ' ' || *p == '\t') ++p;
+    return *p == 0;
+}
+
+} // namespace
+
+bool parseMaterialInstance(std::string_view text, MaterialInstance& out, std::string& error) {
+    out = {};
+    bool format = false;
+    int line = 0;
+    if (text.substr(0, 3) == "\xEF\xBB\xBF") text.remove_prefix(3);
+    while (!text.empty()) {
+        const size_t end = std::min(text.find('\n'), text.size());
+        std::string_view row = text.substr(0, end);
+        text.remove_prefix(std::min(end + 1, text.size()));
+        ++line;
+        const size_t first = row.find_first_not_of(" \t\r");
+        if (first == std::string_view::npos || row[first] == '#') continue;
+        row = row.substr(first, row.find_last_not_of(" \t\r") + 1 - first);
+        if (!format) {
+            if (row != "@format material 1") return error = "the first line is not '@format material 1'", false;
+            format = true;
+            continue;
+        }
+        const size_t space = std::min(row.find_first_of(" \t"), row.size());
+        const std::string_view key = row.substr(0, space);
+        const size_t at = row.find_first_not_of(" \t", space);
+        const std::string value(at == std::string_view::npos ? std::string_view() : row.substr(at));
+        bool ok = false;
+        if (key == "base") {
+            out.base = value; // the rest of the line: material names may have spaces
+            ok = !value.empty();
+        } else if (key == "baseColor") {
+            MaterialInstance::Color c{};
+            if ((ok = numbers(value, c.value, 4))) out.baseColor = c;
+        } else if (key == "emissive") {
+            MaterialInstance::Color c{};
+            if ((ok = numbers(value, c.value, 3))) out.emissive = c;
+        } else if (key == "metallic" || key == "roughness") {
+            f32 v = 0.0f;
+            if ((ok = numbers(value, &v, 1))) (key == "metallic" ? out.metallic : out.roughness) = v;
+        }
+        if (!ok) return error = "line " + std::to_string(line) + " is not understood: " + std::string(row), false;
+    }
+    if (!format) return error = "the file is empty", false;
+    if (out.base.empty()) return error = "no 'base <model file>.glb#<material name>' line", false;
+    return true;
+}
+
+void applyMaterialInstance(const MaterialInstance& instance, MaterialData& material) {
+    if (instance.baseColor) std::copy_n(instance.baseColor->value, 4, material.baseColor);
+    if (instance.emissive) std::copy_n(instance.emissive->value, 3, material.emissive);
+    if (instance.metallic) material.metallic = *instance.metallic;
+    if (instance.roughness) material.roughness = *instance.roughness;
+}
+
 u32 ModelCache::lut(const std::string& lutPath) {
     if (lutPath.empty() || !m_gpu) return 0;
     auto it = m_luts.find(lutPath);
@@ -396,6 +465,12 @@ std::string materialFile(const std::string& material, std::string& name) {
         return material.substr(0, hash);
     }
     return {};
+}
+
+// "materials/red.material", not a model file's material that happens to end so
+bool isInstanceFile(const std::string& material) {
+    std::string name;
+    return material.ends_with(kMaterialInstanceSuffix) && materialFile(material, name).empty();
 }
 } // namespace
 
@@ -476,21 +551,66 @@ u32 ModelCache::pump(f64 budgetMs) {
     return published;
 }
 
-void ModelCache::buildVariant(const std::string& path, const std::string& material, Model& out) {
-    out.valid = false;
+// The renderer material of an instance file, made or updated. false (warns) when the file, its base file or material isn't there:
+// a material made before stays as it was
+bool ModelCache::readInstance(const std::string& path, Instance& out) {
+    const std::string file = resolve(path);
+    out.time = file.empty() ? 0 : fileWriteTime(file);
+    std::string text, error = "file not found under assets/";
+    MaterialInstance instance;
+    if (file.empty() || !readTextFile(file, text) || !parseMaterialInstance(text, instance, error)) {
+        MEALKIT_WARN("Material %s: %s", path.c_str(), error.c_str());
+        return false;
+    }
+    out.base = instance.base;
     std::string name;
-    const std::string file = materialFile(material, name);
-    const Model* source = file.empty() ? nullptr : get(file);
-    const MaterialInfo* info = nullptr;
+    const std::string from = materialFile(instance.base, name);
+    const Model* source = from.empty() ? nullptr : get(from);
     if (source)
         for (const MaterialInfo& m : source->materialInfo)
             if (m.name == name) {
-                info = &m;
-                break;
+                MaterialData md = m.data;
+                md.baseColorTexture = m.gpuTextures[0];
+                md.normalTexture = m.gpuTextures[1];
+                md.metallicRoughnessTexture = m.gpuTextures[2];
+                md.emissiveTexture = m.gpuTextures[3];
+                md.occlusionTexture = m.gpuOcclusionTexture;
+                applyMaterialInstance(instance, md);
+                if (out.made) m_gpu->updateMaterial(out.gpuIndex, md);
+                else out.gpuIndex = m_gpu->createMaterial(md);
+                out.made = true;
+                if (!m.surface.empty() || out.surface) m_gpu->setMaterialSurface(out.gpuIndex, m.surface, m.surfaceValues);
+                out.surface = !m.surface.empty();
+                return true;
             }
-    if (!info) {
-        MEALKIT_WARN("Model %s: material '%s' not found (expected <model file>.glb#<material name>)", path.c_str(), material.c_str());
-        return;
+    MEALKIT_WARN("Material %s: base material '%s' not found (expected <model file>.glb#<material name>)", path.c_str(), instance.base.c_str());
+    return false;
+}
+
+void ModelCache::buildVariant(const std::string& path, const std::string& material, Model& out) {
+    out.valid = false;
+    u16 index = 0;
+    if (isInstanceFile(material)) {
+        const auto [it, added] = m_instances.try_emplace(material);
+        if (added) readInstance(material, it->second);
+        if (!it->second.made) return;
+        index = static_cast<u16>(it->second.gpuIndex);
+    } else {
+        std::string name;
+        const std::string file = materialFile(material, name);
+        const Model* source = file.empty() ? nullptr : get(file);
+        const MaterialInfo* info = nullptr;
+        if (source)
+            for (const MaterialInfo& m : source->materialInfo)
+                if (m.name == name) {
+                    info = &m;
+                    break;
+                }
+        if (!info) {
+            MEALKIT_WARN("Model %s: material '%s' not found (expected <model file>.glb#<material name> or a .material file)", path.c_str(), material.c_str());
+            return;
+        }
+        index = static_cast<u16>(info->gpuIndex);
     }
     const Model* base = get(path);
     if (!base) return;
@@ -505,7 +625,6 @@ void ModelCache::buildVariant(const std::string& path, const std::string& materi
     }
     Model variant = *base;
     variant.collisionTriangles.clear(); // physics reads the model itself
-    const u16 index = static_cast<u16>(info->gpuIndex);
     const auto upload = [&](MeshData& mesh) {
         for (Vertex& v : mesh.vertices) v.material = index;
         return m_gpu->createMesh(mesh);
@@ -608,6 +727,11 @@ bool ModelCache::finish(const std::string& path, Prepared& in, Model& out) {
                 info.textures[s] = {true, cooked.textures[slots[s]].width, cooked.textures[slots[s]].height, cooked.textures[slots[s]].format};
         info.gpuIndex = remap[i];
         for (int s = 0; s < 4; ++s) info.gpuTextures[s] = slots[s] < textureIds.size() ? textureIds[slots[s]] : kNoTexture;
+        info.gpuOcclusionTexture = info.data.occlusionTexture < textureIds.size() ? textureIds[info.data.occlusionTexture] : kNoTexture;
+        if (i < cooked.notes.size()) {
+            info.surface = std::move(cooked.notes[i].surface);
+            info.surfaceValues = std::move(cooked.notes[i].surfaceValues);
+        }
         model.materialInfo.push_back(std::move(info));
     }
     std::vector<MeshData>& lods = cooked.lods;
@@ -679,14 +803,26 @@ std::vector<std::string> ModelCache::reloadChanged() {
         if (time == m_fileTimes[path]) continue;
         if (load(path, *model)) changed.push_back(path);
     }
-    // Material variants of a reread model, or with a material from one (old GPU meshes remain, like models)
+    const auto reread = [&](const std::string& path) { return std::find(changed.begin(), changed.end(), path) != changed.end(); };
+    // Material instances: a changed file, or a reread base model, updates the renderer material in place
+    std::vector<std::string> instances;
+    for (auto& [material, instance] : m_instances) {
+        const std::string file = resolve(material);
+        std::string name;
+        if ((file.empty() ? 0 : fileWriteTime(file)) == instance.time && !reread(materialFile(instance.base, name))) continue;
+        if (readInstance(material, instance)) instances.push_back(material);
+    }
+    // Material variants of a reread model, or with a material from one (old GPU meshes remain, like models). An instance's meshes are
+    // only made anew when they couldn't be before
     for (auto& [material, byPath] : m_variants) {
         std::string name;
-        const std::string file = materialFile(material, name);
-        const bool source = std::find(changed.begin(), changed.end(), file) != changed.end();
+        const bool instance = isInstanceFile(material);
+        const bool source = !instance && reread(materialFile(material, name));
+        const bool appeared = instance && std::find(instances.begin(), instances.end(), material) != instances.end();
         for (auto& [path, variant] : byPath)
-            if (source || std::find(changed.begin(), changed.end(), path) != changed.end()) buildVariant(path, material, *variant.model);
+            if (source || reread(path) || (appeared && !variant.model->valid)) buildVariant(path, material, *variant.model);
     }
+    changed.insert(changed.end(), instances.begin(), instances.end());
     return changed;
 }
 
