@@ -37,6 +37,7 @@
 #include "mealkit/asset/AnimIk.h"
 #include "mealkit/asset/AnimStates.h"
 #include "mealkit/asset/Cooked.h"
+#include "mealkit/asset/ModelCollision.h"
 #include "mealkit/asset/Deform.h"
 #include "mealkit/asset/Fracture.h"
 #include "mealkit/asset/NavMeshBake.h"
@@ -228,6 +229,180 @@ TEST_CASE(asset, model_pieces) {
     }
     unmountPacks();
     removeFile(dir + "/p.pak");
+}
+
+// Import settings (<model>.import): parsing, the content hash, cooking and the bodies made from them
+TEST_CASE(asset, model_collision) {
+    const std::string dir = executableDirectory() + "/test_collision";
+    const std::string file = dir + "/assets/models/box.gltf", sidecar = file + asset::kImportSuffix;
+    std::string bin;
+    const auto put = [&](const void* data, size_t bytes) { bin.append(static_cast<const char*>(data), bytes); };
+    const f32 corners[24] = {0, 0, 0, 2, 0, 0, 0, 1, 0, 2, 1, 0, 0, 0, 1, 2, 0, 1, 0, 1, 1, 2, 1, 1}; // glTF 2 x 1 x 1 from the origin
+    const u16 faces[36] = {0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6, 0, 1, 5, 0, 5, 4, 2, 6, 7, 2, 7, 3, 0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5};
+    put(corners, sizeof(corners));
+    put(faces, sizeof(faces));
+    TEST_CHECK(createDirectories(dir + "/assets/models") && writeTextFile(dir + "/assets/models/box.bin", bin));
+    TEST_CHECK(writeTextFile(file, R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+"buffers":[{"uri":"box.bin","byteLength":168}],
+"bufferViews":[{"buffer":0,"byteLength":96},{"buffer":0,"byteOffset":96,"byteLength":72}],
+"accessors":[{"bufferView":0,"componentType":5126,"count":8,"type":"VEC3","min":[0,0,0],"max":[2,1,1]},
+{"bufferView":1,"componentType":5123,"count":36,"type":"SCALAR"}],
+"meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}]})"));
+    removeFile(sidecar);
+
+    // Parsing
+    std::vector<std::string> problems;
+    const Vec3 lo{0, 0, -1}, hi{2, 1, 0};
+    const auto read = [&](const char* text) {
+        problems.clear();
+        return asset::readModelCollision(text, "x.import", lo, hi, problems);
+    };
+    TEST_CHECK(read("").kind == asset::CollisionKind::Hull && problems.empty());
+    TEST_CHECK(read("@format import 1\r\ncollision mesh\r\n").kind == asset::CollisionKind::Mesh && problems.empty());
+    TEST_CHECK(read("collision none\n").primitives.empty() && problems.empty());
+    asset::ModelCollision c = read("@format import 1\ncollision box\n");
+    TEST_CHECK(c.primitives.size() == 1 && c.primitives[0].center.x == 1.0f && c.primitives[0].center.z == -0.5f && c.primitives[0].size.x == 1.0f);
+    c = read("collision sphere\n");
+    TEST_CHECK(c.primitives.size() == 1 && c.primitives[0].type == asset::CollisionPrimitiveType::Sphere && c.primitives[0].size.x == 1.0f);
+    c = read("collision capsule\n");
+    TEST_CHECK(c.primitives.size() == 1 && c.primitives[0].size.x == 1.0f && c.primitives[0].size.y == 0.0f);
+    c = read("@format import 1\ncollision none\nbox 1 2 3 2 4 6 0 90 0\nsphere 0 0 0 0.5\ncapsule 0 1 0 0.25 2\n");
+    TEST_CHECK(problems.empty() && c.kind == asset::CollisionKind::Shapes && c.primitives.size() == 3);
+    if (c.primitives.size() == 3)
+        TEST_CHECK(c.primitives[0].size.y == 2.0f && std::abs(c.primitives[0].rotation.y - 0.70710677f) < 1e-6f &&
+                   c.primitives[2].size.y == 0.75f);
+    c = read("collision cube\nbox 1 2 3 0 1 1\nsphere 1 2 3\nsphere 0 0 0 nan\nlater 5\n");
+    TEST_CHECK(c.kind == asset::CollisionKind::Hull && c.primitives.empty() && problems.size() == 5);
+
+    // The hash, and what is loaded
+    const std::string root = dir + "/assets/models/box.gltf";
+    scene::Scene scene;
+    scene::Entity e;
+    e.type = scene::kTypeSolid;
+    e.model = root;
+    scene.entities.push_back(e);
+    u64 hash = 0;
+    const auto load = [&](const char* text) {
+        if (text) TEST_CHECK(writeTextFile(sidecar, text));
+        else removeFile(sidecar);
+        asset::ModelCache models;
+        hash = models.hashModels(scene);
+        const asset::Model* m = models.get(root);
+        TEST_CHECK(m);
+        return m ? *m : asset::Model{};
+    };
+    const asset::Model plain = load(nullptr);
+    const u64 base = hash;
+    {
+        Hasher h; // without settings: what was hashed before there were any
+        h.add(static_cast<u64>(plain.hullPoints.size()));
+        h.bytes(plain.hullPoints.data(), plain.hullPoints.size() * sizeof(Vec3));
+        h.add(static_cast<u64>(plain.collisionTriangles.size()));
+        h.bytes(plain.collisionTriangles.data(), plain.collisionTriangles.size() * sizeof(Vec3));
+        TEST_CHECK(base == h.value && plain.collision.kind == asset::CollisionKind::Hull);
+    }
+    load("@format import 1\ncollision hull\n");
+    TEST_CHECK(hash == base);
+    std::vector<u64> seen{base};
+    for (const char* text : {"collision box\n", "collision sphere\n", "collision capsule\n", "collision mesh\n", "collision none\n",
+                             "box 0 0 0 1 1 1\n", "box 0 0 0 1 1 1.5\n"}) {
+        load(text);
+        TEST_CHECK(std::find(seen.begin(), seen.end(), hash) == seen.end());
+        seen.push_back(hash);
+    }
+
+    // Cooked: the pack has no sidecar
+    TEST_CHECK(writeTextFile(sidecar, "collision capsule\n"));
+    asset::CookedModel cooked, back;
+    std::string error;
+    TEST_CHECK(asset::importModel(file, cooked, nullptr, error) && asset::readCookedModel(asset::writeCookedModel(cooked), back, error));
+    TEST_CHECK(back.collision.kind == asset::CollisionKind::Capsule && back.collision.primitives.size() == 1 &&
+               std::memcmp(back.collision.primitives.data(), cooked.collision.primitives.data(), sizeof(asset::CollisionPrimitive)) == 0);
+    // A changed or new sidecar is read again while the editor runs
+    {
+        removeFile(sidecar);
+        asset::ModelCache models;
+        TEST_CHECK(models.get(root) && models.reloadChanged().empty());
+        TEST_CHECK(writeTextFile(sidecar, "collision none\n"));
+        TEST_CHECK(models.reloadChanged().size() == 1 && models.get(root)->collision.kind == asset::CollisionKind::None);
+    }
+
+    // Bodies. The model is 2 x 1 x 1 m with its corner at the origin (z mirrored by the import)
+    physics::PhysicsWorld world;
+    TEST_CHECK(world.init(256, 1));
+    const auto near3 = [](Vec3 a, Vec3 b) { return length(a - b) < 0.08f; };
+    const auto body = [&](const char* text, Vec3 scale, Vec3 wantLo, Vec3 wantHi, physics::Motion motion = physics::Motion::Static) {
+        const asset::Model m = load(text);
+        physics::BodyDesc d;
+        d.motion = motion;
+        d.position = {10.0f, 0.0f, 0.0f};
+        const physics::BodyId id = asset::createModelBody(world, &m, scale, d);
+        TEST_CHECK(id != physics::kInvalidBody);
+        if (id == physics::kInvalidBody) return;
+        TEST_CHECK(near3(world.position(id), d.position)); // the model's origin, whatever the shape
+        Vec3 min, max;
+        world.bounds(id, min, max);
+        TEST_CHECK(near3(min - d.position, wantLo) && near3(max - d.position, wantHi));
+        world.destroy(id);
+    };
+    const Vec3 one{1, 1, 1}, big{2, 3, 4};
+    for (const char* text : {static_cast<const char*>(nullptr), "collision box\n", "collision mesh\n"}) {
+        body(text, one, {0, 0, -1}, {2, 1, 0});
+        body(text, big, {0, 0, -4}, {4, 3, 0});
+    }
+    body("collision sphere\n", one, {0, -0.5f, -1.5f}, {2, 1.5f, 0.5f});
+    body("collision capsule\n", one, {0, -0.5f, -1.5f}, {2, 1.5f, 0.5f});
+    body("collision mesh\n", one, {0, 0, -1}, {2, 1, 0}, physics::Motion::Dynamic);
+    body("box 0 2 0 1 1 1\n", big, {-1, 4.5f, -2}, {1, 7.5f, 2});
+    body("box 0 0 0 2 1 1 0 90 0\n", one, {-0.5f, -0.5f, -1}, {0.5f, 0.5f, 1});
+    body("box 0 0 0 2 1 1 0 90 0\n", big, {-1, -1.5f, -4}, {1, 1.5f, 4}); // turned under an uneven scale: corners
+    body("capsule 0 0 0 0.5 3 0 0 90\n", one, {-1.5f, -0.5f, -0.5f}, {1.5f, 0.5f, 0.5f});
+    body("box -3 0 0 1 1 1\nsphere 3 0 0 0.5\n", one, {-3.5f, -0.5f, -0.5f}, {3.5f, 0.5f, 0.5f}, physics::Motion::Dynamic);
+    {
+        const asset::Model none = load("collision none\n");
+        TEST_CHECK(asset::createModelBody(world, &none, one, {}) == physics::kInvalidBody && world.bodyCount() == 0);
+        physics::BodyDesc d;
+        const physics::BodyId id = asset::createModelBody(world, nullptr, big, d); // no model: the object's box
+        Vec3 min, max;
+        world.bounds(id, min, max);
+        TEST_CHECK(near3(min, big * -0.5f) && near3(max, big * 0.5f));
+    }
+
+    // Compound bodies: the same on any thread count, and through a snapshot's bytes
+    const asset::Model shapes = load("box -1 0 0 1 1 1\ncapsule 1 0 0 0.3 1.5 30 0 45\nsphere 0 1 0 0.4\n");
+    const auto run = [&](u32 threads) {
+        physics::PhysicsWorld w;
+        TEST_CHECK(w.init(256, threads));
+        physics::BodyDesc ground;
+        ground.motion = physics::Motion::Static;
+        ground.position = {0, -5, 0};
+        w.createBox({30, 1, 30}, ground);
+        for (int i = 0; i < 12; ++i) {
+            physics::BodyDesc d;
+            d.position = {static_cast<f32>(i % 3), static_cast<f32>(i) * 1.5f, 0.1f * static_cast<f32>(i)};
+            asset::createModelBody(w, &shapes, {1.0f, i % 2 ? 1.0f : 1.5f, 1.0f}, d);
+        }
+        std::vector<u64> hashes;
+        physics::PhysicsSnapshot snapshot;
+        std::vector<u8> bytes;
+        for (int t = 0; t < 120; ++t) {
+            if (t == 60) {
+                w.save(snapshot);
+                snapshot.write(bytes);
+                physics::PhysicsSnapshot read;
+                TEST_CHECK(read.read(bytes.data(), bytes.size()));
+                w.clearBodies();
+                TEST_CHECK(w.restore(read));
+            }
+            w.step(1.0f / 30.0f, 2);
+            Hasher h;
+            w.hashState(h);
+            hashes.push_back(h.value);
+        }
+        return hashes;
+    };
+    TEST_CHECK(run(1) == run(4));
+    removeFile(sidecar);
 }
 
 // Cloth: a sheet pinned at its top edge hangs, keeps its size, follows, stays off the body and the floor, and never blows up

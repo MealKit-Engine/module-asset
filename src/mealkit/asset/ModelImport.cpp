@@ -813,6 +813,14 @@ bool importModel(const std::string& path, CookedModel& model, TextureCompressor 
         MeshData lod2;
         if (makeLod(lods[1], 0.4f, 0.05f, lod2)) lods.push_back(std::move(lod2));
     }
+    // The sidecar's collision choice, resolved against the bounds (no file: the convex hull)
+    const std::string sidecar = path + kImportSuffix;
+    std::string settings;
+    if (fileExists(sidecar) && readTextFile(sidecar, settings)) {
+        std::vector<std::string> problems;
+        model.collision = readModelCollision(settings, sidecar, model.boundsMin, model.boundsMax, problems);
+        for (const std::string& p : problems) MEALKIT_WARN("%s", p.c_str());
+    }
     return true;
 }
 
