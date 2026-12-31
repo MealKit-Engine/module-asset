@@ -15,6 +15,11 @@
 //   sphere <x y z> <radius>
 //   capsule <x y z> <radius> <height> [<rotation x y z>]   upright along y, height includes the round ends
 // No sidecar is the same as "collision hull": the game behaves and hashes as it did before there were sidecars.
+// The same file also says how the model is imported (all optional):
+//   scale <factor>                  multiplies every length (mesh, skeleton, clips, pieces), 0.001..1000. Hand-placed shapes are in the scaled space
+//   lods off                        no simpler versions for far away (default: made for models without a skeleton)
+//   texturesize <pixels>            the model's textures are at most this wide and high (64..16384), by leaving out the largest mip levels
+// A texture file a glTF refers to can have its own "<picture>.import" with a texturesize line.
 namespace mealkit::asset {
 
 inline constexpr const char* kImportSuffix = ".import";
@@ -38,6 +43,15 @@ struct ModelCollision {
     CollisionKind kind = CollisionKind::Hull;
     std::vector<CollisionPrimitive> primitives;
 };
+
+// The import lines of a sidecar (readModelCollision reads the others)
+struct ImportOptions {
+    f32 scale = 1.0f;
+    bool lods = true;
+    u32 textureSize = 0; // 0: as in the file
+    bool isDefault() const { return scale == 1.0f && lods && textureSize == 0; }
+};
+ImportOptions readImportOptions(std::string_view text, const std::string& path, std::vector<std::string>& problems);
 
 // Reads a sidecar's text and fits Box/Sphere/Capsule to the bounds. Lines it can't use are left out and reported in problems
 // ("path(line): message"); keys it doesn't know are only reported, later settings may live in the same file

@@ -33,7 +33,39 @@ CollisionPrimitive fitted(CollisionKind kind, Vec3 lo, Vec3 hi) {
     return p;
 }
 
+bool optionKey(std::string_view key) { return key == "scale" || key == "lods" || key == "texturesize"; }
+
 } // namespace
+
+ImportOptions readImportOptions(std::string_view source, const std::string& path, std::vector<std::string>& problems) {
+    ImportOptions out;
+    text::LineReader reader(source, text::kModelImport, path);
+    text::Line line;
+    std::vector<std::string_view> words;
+    while (reader.next(line)) {
+        text::splitWords(line.text, words);
+        const std::string_view key = words[0];
+        if (!optionKey(key)) continue;
+        f32 v = 0.0f;
+        const bool number = words.size() == 2 && text::parseNumber(words[1], v);
+        if (key == "scale") {
+            if (number && v >= 0.001f && v <= 1000.0f) out.scale = v;
+            else reader.error(line, "scale <factor from 0.001 to 1000>");
+        } else if (key == "texturesize") {
+            if (number && v >= 64.0f && v <= 16384.0f) out.textureSize = static_cast<u32>(v);
+            else reader.error(line, "texturesize <pixels from 64 to 16384>");
+        } else if (words.size() == 2 && (words[1] == "on" || words[1] == "off")) {
+            out.lods = words[1] == "on";
+        } else {
+            reader.error(line, "lods on or lods off");
+        }
+    }
+    // The file format's own errors are reported once, by readModelCollision
+    for (const std::string& e : reader.errors())
+        if (e.find("scale <") != std::string::npos || e.find("texturesize <") != std::string::npos || e.find("lods on") != std::string::npos)
+            problems.push_back(e);
+    return out;
+}
 
 ModelCollision readModelCollision(std::string_view source, const std::string& path, Vec3 boundsMin, Vec3 boundsMax,
                                   std::vector<std::string>& problems) {
@@ -45,6 +77,7 @@ ModelCollision readModelCollision(std::string_view source, const std::string& pa
     while (reader.next(line)) {
         text::splitWords(line.text, words);
         const std::string_view key = words[0];
+        if (optionKey(key)) continue; // readImportOptions
         if (key == "collision") {
             static constexpr std::string_view names[] = {"hull", "box", "sphere", "capsule", "mesh", "none"};
             const auto found = words.size() == 2 ? std::find(std::begin(names), std::end(names), words[1]) : std::end(names);

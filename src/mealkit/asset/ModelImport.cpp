@@ -614,6 +614,51 @@ u32 optimizeMoved(MeshData& mesh, const std::vector<MaterialData>& materials, st
     return movedCount;
 }
 
+// Every length of the model times s (a uniform scale about its origin: rotations and scales stay)
+void scaleLengths(f32 s, MeshData& mesh, std::vector<CookedPiece>& pieces, std::vector<MorphTarget>& morphs, Skeleton& skeleton,
+                  std::vector<AnimationClip>& clips) {
+    for (Vertex& v : mesh.vertices) v.position = v.position * s;
+    for (CookedPiece& p : pieces) {
+        p.center = p.center * s;
+        p.volume *= s * s * s;
+        for (Vec3& h : p.hullPoints) h = h * s;
+        for (Vertex& v : p.mesh.vertices) v.position = v.position * s;
+    }
+    for (MorphTarget& t : morphs)
+        for (MorphDelta& d : t.deltas) d.position = d.position * s;
+    for (Skeleton::Joint& j : skeleton.joints) {
+        j.rest.translation = j.rest.translation * s;
+        for (int i = 0; i < 3; ++i) j.inverseBind.m[3][i] *= s; // row vectors: the translation row
+    }
+    for (int i = 0; i < 3; ++i) skeleton.root.m[3][i] *= s;
+    for (AnimationClip& c : clips)
+        for (JointPose& pose : c.poses) pose.translation = pose.translation * s;
+}
+
+// Leaves out the largest mip levels until the texture fits. A block-compressed top level stays a multiple of 4
+void limitTextureSize(CompressedTexture& t, u32 limit) {
+    while (limit && std::max(t.width, t.height) > limit && t.mipLevels > 1) {
+        const u32 width = std::max(t.width / 2, 1u), height = std::max(t.height / 2, 1u);
+        const size_t top = static_cast<size_t>((t.width + 3) / 4) * ((t.height + 3) / 4) * 16;
+        if (width % 4 || height % 4 || top > t.data.size()) break;
+        t.data.erase(t.data.begin(), t.data.begin() + static_cast<std::ptrdiff_t>(top));
+        t.width = width;
+        t.height = height;
+        --t.mipLevels;
+    }
+}
+
+// The import lines of "<file>.import" (none: the defaults)
+ImportOptions importOptions(const std::string& file) {
+    const std::string sidecar = file + kImportSuffix;
+    std::string text;
+    if (!fileExists(sidecar) || !readTextFile(sidecar, text)) return {};
+    std::vector<std::string> problems;
+    const ImportOptions out = readImportOptions(text, sidecar, problems);
+    for (const std::string& p : problems) MEALKIT_WARN("%s", p.c_str());
+    return out;
+}
+
 // LOD: a mesh with reduced triangles. Not created if it doesn't reduce enough.
 bool makeLod(const MeshData& source, f32 ratio, f32 maxError, MeshData& out) {
     const size_t target = static_cast<size_t>(static_cast<f32>(source.indices.size()) * ratio) / 3 * 3;
@@ -656,7 +701,12 @@ bool importModel(const std::string& path, CookedModel& model, TextureCompressor 
     for (cgltf_size i = 0; i < data->buffers_count; ++i)
         if (data->buffers[i].data) fileHash.bytes(data->buffers[i].data, data->buffers[i].size);
     fileHash.bytes(data->json, data->json_size);
-    model.fileHash = fileHash.value;
+    const ImportOptions importing = importOptions(path);
+    if (!importing.isDefault()) { // what is drawn from the file differs: the hash says so
+        fileHash.add(importing.scale);
+        fileHash.add(importing.textureSize);
+        fileHash.add(static_cast<u32>(importing.lods));
+    }
 
     MeshData mesh;
     bool hadNormals = true;
@@ -664,6 +714,7 @@ bool importModel(const std::string& path, CookedModel& model, TextureCompressor 
     // Skin: only the first skin (with multiple skins, remaining meshes attach to the first skin's root in bind pose)
     SkinState skinState;
     model = {};
+    model.fileHash = fileHash.value;
     Morphs morphs;
     if (!morphs.collect(*data)) MEALKIT_WARN("Model %s: more than %u morph targets, the rest is ignored", path.c_str(), kMaxMorphTargets);
     if (data->skins_count) {
@@ -717,6 +768,16 @@ bool importModel(const std::string& path, CookedModel& model, TextureCompressor 
             CompressedTexture t;
             if (!imageBytes(*image, path, storage, &bytes, &size)) why = "image data not found (data URIs are not read)";
             else if (compress(bytes, size, usage, t, why)) {
+                u32 limit = importing.textureSize;
+                if (image->uri && std::strncmp(image->uri, "data:", 5) != 0) { // a file of its own can have its own settings
+                    std::string uri = image->uri;
+                    cgltf_decode_uri(uri.data());
+                    uri.resize(std::strlen(uri.c_str()));
+                    const size_t slash = path.find_last_of("/\\");
+                    const u32 own = importOptions((slash == std::string::npos ? std::string() : path.substr(0, slash + 1)) + uri).textureSize;
+                    if (own && (!limit || own < limit)) limit = own;
+                }
+                limitTextureSize(t, limit);
                 index = static_cast<u32>(model.textures.size());
                 model.textures.push_back(std::move(t));
             }
@@ -770,6 +831,8 @@ bool importModel(const std::string& path, CookedModel& model, TextureCompressor 
     }
     if (!hadNormals) computeNormals(mesh);
 
+    if (importing.scale != 1.0f) scaleLengths(importing.scale, mesh, model.pieces, morphs.list, model.skeleton, model.clips);
+
     // Physics hull points and bounds: extracted deterministically from the original vertices before optimization (not dependent on meshoptimizer output)
     model.boundsMin = {1e30f, 1e30f, 1e30f};
     model.boundsMax = {-1e30f, -1e30f, -1e30f};
@@ -808,7 +871,7 @@ bool importModel(const std::string& path, CookedModel& model, TextureCompressor 
     std::vector<MeshData>& lods = model.lods;
     lods.push_back(std::move(mesh));
     MeshData lod;
-    if (!skinned && makeLod(lods[0], 0.5f, 0.02f, lod)) { // skinned meshes get no LODs (only a few characters)
+    if (importing.lods && !skinned && makeLod(lods[0], 0.5f, 0.02f, lod)) { // skinned meshes get no LODs (only a few characters)
         lods.push_back(std::move(lod));
         MeshData lod2;
         if (makeLod(lods[1], 0.4f, 0.05f, lod2)) lods.push_back(std::move(lod2));
