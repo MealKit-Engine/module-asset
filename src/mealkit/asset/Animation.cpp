@@ -23,6 +23,26 @@ void framesBetween(const Skeleton& skeleton, const AnimationClip& clip, u32 f0, 
     for (u32 j = 0; j < count; ++j) out[j] = t == 0.0f ? a[j] : lerpPose(a[j], b[j], t);
 }
 
+
+// The rotation whose columns are these unit axes
+Quat quatOfAxes(Vec3 x, Vec3 y, Vec3 z) {
+    const f32 trace = x.x + y.y + z.z;
+    if (trace > 0.0f) {
+        const f32 s = std::sqrt(trace + 1.0f) * 2.0f;
+        return {(y.z - z.y) / s, (z.x - x.z) / s, (x.y - y.x) / s, 0.25f * s};
+    }
+    if (x.x > y.y && x.x > z.z) {
+        const f32 s = std::sqrt(1.0f + x.x - y.y - z.z) * 2.0f;
+        return {0.25f * s, (y.x + x.y) / s, (z.x + x.z) / s, (y.z - z.y) / s};
+    }
+    if (y.y > z.z) {
+        const f32 s = std::sqrt(1.0f + y.y - x.x - z.z) * 2.0f;
+        return {(y.x + x.y) / s, 0.25f * s, (z.y + y.z) / s, (z.x - x.z) / s};
+    }
+    const f32 s = std::sqrt(1.0f + z.z - x.x - y.y) * 2.0f;
+    return {(z.x + x.z) / s, (z.y + y.z) / s, 0.25f * s, (x.y - y.x) / s};
+}
+
 } // namespace
 
 Mat4 composeTrs(const JointPose& p) {
@@ -131,6 +151,25 @@ void skinPalette(const Skeleton& skeleton, const std::vector<JointPose>& pose, s
             }
         }
     }
+}
+
+bool attachPlace(const Skeleton& skeleton, const std::vector<JointPose>& pose, const AttachPoint& point, Vec3 objectPosition, Quat objectRotation,
+                 Vec3 objectScale, Vec3& position, Quat& rotation) {
+    size_t joint = 0;
+    while (joint < skeleton.joints.size() && skeleton.joints[joint].name != point.joint) ++joint;
+    if (joint == skeleton.joints.size()) return false;
+    std::vector<Mat4> world;
+    jointMatrices(skeleton, pose, world);
+    const auto& m = world[joint].m;
+    // glTF to MealKit (z flipped on both sides), the axes made orthonormal again
+    const Vec3 x = normalize(Vec3{m[0][0], m[0][1], -m[0][2]});
+    Vec3 y{m[1][0], m[1][1], -m[1][2]};
+    y = normalize(y - x * dot(x, y));
+    const Quat turn = quatOfAxes(x, y, cross(x, y));
+    const Vec3 local = Vec3{m[3][0], m[3][1], -m[3][2]} + rotate(turn, point.position);
+    position = objectPosition + rotate(objectRotation, {local.x * objectScale.x, local.y * objectScale.y, local.z * objectScale.z});
+    rotation = normalize(objectRotation * turn * point.rotation);
+    return true;
 }
 
 const AnimationClip* findClip(const std::vector<AnimationClip>& clips, const std::string& name) {

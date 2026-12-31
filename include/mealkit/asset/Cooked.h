@@ -37,6 +37,7 @@ struct CookedModel {
     Vec3 boundsMin, boundsMax;
     std::vector<Vec3> hullPoints; // from the source vertices before optimization (determinism)
     ModelCollision collision;     // the sidecar's, resolved: the pack has no .import files
+    std::vector<AttachPoint> attachPoints; // the sidecar's
     u32 bones = 0;                // skin joint count, also when the skin was dropped (budget)
     Skeleton skeleton;
     std::vector<AnimationClip> clips;

@@ -19,6 +19,9 @@
 //   scale <factor>                  multiplies every length (mesh, skeleton, clips, pieces), 0.001..1000. Hand-placed shapes are in the scaled space
 //   lods off                        no simpler versions for far away (default: made for models without a skeleton)
 //   texturesize <pixels>            the model's textures are at most this wide and high (64..16384), by leaving out the largest mip levels
+//   attach <name> <x y z> <rotation x y z> <joint>
+//                                   a named place on a joint where something is held or worn: meters and degrees in the joint's own frame. The joint's
+//                                   name is the rest of the line (asset/Animation.h attachPlace)
 // A texture file a glTF refers to can have its own "<picture>.import" with a texturesize line.
 namespace mealkit::asset {
 
@@ -44,11 +47,20 @@ struct ModelCollision {
     std::vector<CollisionPrimitive> primitives;
 };
 
+// A named place on a joint (Model::attachPoints)
+struct AttachPoint {
+    std::string name, joint;
+    Vec3 position;
+    Quat rotation;
+};
+inline constexpr u32 kMaxAttachPoints = 64; // per model, the rest is ignored with a warning
+
 // The import lines of a sidecar (readModelCollision reads the others)
 struct ImportOptions {
     f32 scale = 1.0f;
     bool lods = true;
     u32 textureSize = 0; // 0: as in the file
+    std::vector<AttachPoint> attach;
     bool isDefault() const { return scale == 1.0f && lods && textureSize == 0; }
 };
 ImportOptions readImportOptions(std::string_view text, const std::string& path, std::vector<std::string>& problems);

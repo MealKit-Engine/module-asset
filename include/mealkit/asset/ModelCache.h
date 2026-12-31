@@ -64,6 +64,12 @@ struct Model {
     Vec3 boundsMin, boundsMax;    // model space (MealKit coordinates: left-handed, y up)
     std::vector<Vec3> hullPoints; // for the physics convex hull
     ModelCollision collision;     // what objects with this model collide with (<model>.import; asset/ModelCollision.h makes the body)
+    std::vector<AttachPoint> attachPoints; // named places on its joints (<model>.import; asset/Animation.h attachPlace)
+    const AttachPoint* attachPoint(std::string_view name) const {
+        for (const AttachPoint& p : attachPoints)
+            if (p.name == name) return &p;
+        return nullptr;
+    }
     // Full-detail triangles for physics mesh collision (physics::PhysicsWorld::createMesh): 3 corners each, model space, outward winding
     // (cross(b - a, c - a) points out). Canonical order (each triangle starts at its smallest corner, triangles sorted), so the same file
     // gives the same list whatever order the cooker's optimizer left them in. Leaves out kMaterialNoCollide materials, has kMaterialDoubleSided
