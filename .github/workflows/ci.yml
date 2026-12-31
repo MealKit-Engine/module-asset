@@ -5,4 +5,3 @@ jobs:
     uses: MealKit-Engine/MealKit/.github/workflows/engine-module.yml@v1
     with:
       modules: "asset"
-      engine-ref: claude/project-thread-8sbdmb
