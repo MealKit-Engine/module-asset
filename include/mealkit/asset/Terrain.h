@@ -3,6 +3,7 @@
 #include "mealkit/core/Math.h"
 #include "mealkit/asset/MeshData.h"
 
+#include <cfloat>
 #include <string>
 #include <vector>
 
@@ -12,26 +13,33 @@
 // and the view's chunk meshes (same diagonal as Jolt's triangles). Painting is MkRender's (mkterrain), which writes the PNG.
 namespace mealkit::asset {
 
+// Holes: the alpha of a gray + alpha PNG (MkRender's hole brush; alpha 0 = hole, anything else solid; other PNG kinds have none).
+// A hole sample takes away every triangle that uses it: in the view's meshes, the collision, raycasts and height queries.
+inline constexpr f32 kNoHeight = FLT_MAX; // terrainHeights' value for a hole: Jolt's "no collision" sample
+
 // Samples in grid order: index = z * size + x, z = 0 at the -z edge (PNG rows are flipped on load/save: the image's top row is +z)
 struct Heightmap {
     u32 size = 0; // samples per side
     std::vector<u16> samples;
+    std::vector<u8> holes; // same order, 1 = hole (the height stays in samples). Empty = no holes
 
+    bool hasHoles() const { return !samples.empty() && holes.size() == samples.size(); }
+    bool hole(u32 x, u32 z) const { return hasHoles() && holes[static_cast<size_t>(z) * size + x] != 0; }
     bool valid() const { return size >= 2 && samples.size() == static_cast<size_t>(size) * size; }
     u16 at(u32 x, u32 z) const { return samples[static_cast<size_t>(z) * size + x]; }
     u64 hash() const;
 };
 
 Heightmap flatHeightmap(u32 size, u16 value);
-// PNG (16-bit or 8-bit, any channel count: the first channel is read) → heightmap. Must be square
+// PNG (16-bit or 8-bit, any channel count: the first channel is read; holes from gray + alpha) → heightmap. Must be square
 bool decodeHeightmap(const u8* png, size_t bytes, Heightmap& out, std::string& error);
 bool loadHeightmap(const std::string& file, Heightmap& out, std::string& error);
 
-// Heights in meters above the box bottom, grid order (collision)
+// Heights in meters above the box bottom, grid order (collision). A hole is kNoHeight
 void terrainHeights(const Heightmap& map, f32 height, std::vector<f32>& out);
-// Surface height (world y) at world x/z on the collision triangles. false outside the terrain
+// Surface height (world y) at world x/z on the collision triangles. false outside the terrain and over a hole
 bool terrainHeightAt(const Heightmap& map, Vec3 center, Vec3 size, f32 x, f32 z, f32* y);
-// First hit of a ray (dir normalized) with the surface: distance, or -1 if none within maxDistance (editor picking)
+// First hit of a ray (dir normalized) with the surface (it passes through holes): distance, or -1 if none within maxDistance (editor picking)
 f32 raycastTerrain(const Heightmap& map, Vec3 center, Vec3 size, Vec3 origin, Vec3 dir, f32 maxDistance);
 
 // ---------------------------------------------------------------- View: layer weights (splat map)
@@ -52,6 +60,7 @@ inline constexpr u32 kTerrainChunkCells = 32; // cells per chunk side at LOD 0
 inline constexpr u32 kTerrainLods = 3;        // LOD n skips 2^n samples
 u32 terrainChunks(const Heightmap& map);      // chunks per side
 // One chunk's mesh, vertices relative to the box center (instance at the center, scale 1), with skirts that hide cracks between LODs.
+// A chunk with holes is built at full detail whatever lod says (a coarser one would close or widen them).
 // With a splat map the vertex colors are its weights and every vertex uses `material` (a kMaterialTerrain material)
 void buildTerrainChunk(const Heightmap& map, Vec3 size, u32 cx, u32 cz, u32 lod, MeshData& out, const Splatmap* splat = nullptr,
                        u16 material = 0);

@@ -385,6 +385,32 @@ const Model* ModelCache::get(const std::string& path) {
     return result;
 }
 
+namespace {
+// "<model file>.glb#<material name>": the file ("" when the text isn't of that form), name the rest
+std::string materialFile(const std::string& material, std::string& name) {
+    for (const char* mark : {".glb#", ".gltf#"}) {
+        const size_t at = material.find(mark);
+        if (at == std::string::npos) continue;
+        const size_t hash = at + std::strlen(mark) - 1;
+        name = material.substr(hash + 1);
+        return material.substr(0, hash);
+    }
+    return {};
+}
+} // namespace
+
+const Model* ModelCache::withMaterial(const std::string& path, const std::string& material) {
+    const Model* base = get(path);
+    if (!base || material.empty() || !m_gpu) return base;
+    auto& byPath = m_variants[material];
+    auto it = byPath.find(path);
+    if (it == byPath.end()) {
+        it = byPath.emplace(path, MaterialVariant{std::make_unique<Model>()}).first;
+        buildVariant(path, material, *it->second.model);
+    }
+    return it->second.model->valid ? it->second.model.get() : base;
+}
+
 struct ModelCache::Prepared {
     CookedModel cooked;
     std::vector<Vec3> collision; // Model::collisionTriangles, made with the rest of the CPU work
@@ -448,6 +474,45 @@ u32 ModelCache::pump(f64 budgetMs) {
         if (spent >= budgetMs) break;
     }
     return published;
+}
+
+void ModelCache::buildVariant(const std::string& path, const std::string& material, Model& out) {
+    out.valid = false;
+    std::string name;
+    const std::string file = materialFile(material, name);
+    const Model* source = file.empty() ? nullptr : get(file);
+    const MaterialInfo* info = nullptr;
+    if (source)
+        for (const MaterialInfo& m : source->materialInfo)
+            if (m.name == name) {
+                info = &m;
+                break;
+            }
+    if (!info) {
+        MEALKIT_WARN("Model %s: material '%s' not found (expected <model file>.glb#<material name>)", path.c_str(), material.c_str());
+        return;
+    }
+    const Model* base = get(path);
+    if (!base) return;
+    Prepared in;
+    prepare(path, in);
+#if MEALKIT_ASSET_IMPORT
+    if (in.imported) in.ok = importModel(resolve(path), in.cooked, nullptr, in.error); // meshes only: no textures needed
+#endif
+    if (!in.ok || in.cooked.lods.size() < base->lodCount) {
+        MEALKIT_WARN("Model %s: %s", path.c_str(), in.ok ? "changed on disk" : in.error.c_str());
+        return;
+    }
+    Model variant = *base;
+    variant.collisionTriangles.clear(); // physics reads the model itself
+    const u16 index = static_cast<u16>(info->gpuIndex);
+    const auto upload = [&](MeshData& mesh) {
+        for (Vertex& v : mesh.vertices) v.material = index;
+        return m_gpu->createMesh(mesh);
+    };
+    for (u32 i = 0; i < variant.lodCount; ++i) variant.lods[i] = upload(in.cooked.lods[i]);
+    for (size_t i = 0; i < variant.pieces.size() && i < in.cooked.pieces.size(); ++i) variant.pieces[i].mesh = upload(in.cooked.pieces[i].mesh);
+    out = std::move(variant);
 }
 
 // The CPU half of a load: resolve, read and parse the cooked file, and make the physics triangles. Cooked files only here (a source model is
@@ -612,6 +677,14 @@ std::vector<std::string> ModelCache::reloadChanged() {
         }
         if (time == m_fileTimes[path]) continue;
         if (load(path, *model)) changed.push_back(path);
+    }
+    // Material variants of a reread model, or with a material from one (old GPU meshes remain, like models)
+    for (auto& [material, byPath] : m_variants) {
+        std::string name;
+        const std::string file = materialFile(material, name);
+        const bool source = std::find(changed.begin(), changed.end(), file) != changed.end();
+        for (auto& [path, variant] : byPath)
+            if (source || std::find(changed.begin(), changed.end(), path) != changed.end()) buildVariant(path, material, *variant.model);
     }
     return changed;
 }
