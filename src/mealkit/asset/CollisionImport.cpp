@@ -33,7 +33,7 @@ CollisionPrimitive fitted(CollisionKind kind, Vec3 lo, Vec3 hi) {
     return p;
 }
 
-bool optionKey(std::string_view key) { return key == "scale" || key == "lods" || key == "texturesize"; }
+bool optionKey(std::string_view key) { return key == "scale" || key == "lods" || key == "texturesize" || key == "attach"; }
 
 } // namespace
 
@@ -46,6 +46,23 @@ ImportOptions readImportOptions(std::string_view source, const std::string& path
         text::splitWords(line.text, words);
         const std::string_view key = words[0];
         if (!optionKey(key)) continue;
+        if (key == "attach") {
+            f32 n[6] = {};
+            bool good = words.size() >= 9 && out.attach.size() < kMaxAttachPoints;
+            for (size_t i = 0; good && i < 6; ++i) good = text::parseNumber(words[i + 2], n[i]) && std::fabs(n[i]) <= 1.0e6f;
+            if (!good) {
+                reader.error(line, "attach <name> <x y z> <rotation x y z> <joint>, at most " + std::to_string(kMaxAttachPoints) + " of them");
+                continue;
+            }
+            AttachPoint p;
+            p.name = std::string(words[1]);
+            p.joint = std::string(words[8]);
+            for (size_t i = 9; i < words.size(); ++i) p.joint += " " + std::string(words[i]);
+            p.position = {n[0], n[1], n[2]};
+            p.rotation = fromDegrees({n[3], n[4], n[5]});
+            out.attach.push_back(std::move(p));
+            continue;
+        }
         f32 v = 0.0f;
         const bool number = words.size() == 2 && text::parseNumber(words[1], v);
         if (key == "scale") {
@@ -62,7 +79,8 @@ ImportOptions readImportOptions(std::string_view source, const std::string& path
     }
     // The file format's own errors are reported once, by readModelCollision
     for (const std::string& e : reader.errors())
-        if (e.find("scale <") != std::string::npos || e.find("texturesize <") != std::string::npos || e.find("lods on") != std::string::npos)
+        if (e.find("scale <") != std::string::npos || e.find("texturesize <") != std::string::npos || e.find("lods on") != std::string::npos ||
+            e.find("attach <") != std::string::npos)
             problems.push_back(e);
     return out;
 }

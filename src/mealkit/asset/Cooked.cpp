@@ -171,6 +171,15 @@ std::string writeCookedModel(const CookedModel& m) {
     }
     w.pod(m.collision.kind);
     w.array(m.collision.primitives);
+    if (!m.attachPoints.empty()) { // at the end and only when there are any: files without are as before
+        w.pod(static_cast<u32>(m.attachPoints.size()));
+        for (const AttachPoint& p : m.attachPoints) {
+            w.text(p.name);
+            w.text(p.joint);
+            w.pod(p.position);
+            w.pod(p.rotation);
+        }
+    }
     return std::move(w.out);
 }
 
@@ -286,6 +295,18 @@ bool readCookedModel(std::string_view bytes, CookedModel& m, std::string& error)
     r.pod(m.collision.kind);
     r.array(m.collision.primitives);
     if (m.collision.kind > CollisionKind::Shapes) r.ok = false;
+    if (r.ok && r.at < bytes.size()) {
+        u32 count = 0;
+        r.pod(count);
+        for (u32 i = 0; i < count && r.ok; ++i) {
+            AttachPoint p;
+            r.text(p.name);
+            r.text(p.joint);
+            r.pod(p.position);
+            r.pod(p.rotation);
+            m.attachPoints.push_back(std::move(p));
+        }
+    }
     if (!r.ok || r.at != bytes.size() || m.lods.empty()) return error = "damaged cooked model", false;
     return true;
 }

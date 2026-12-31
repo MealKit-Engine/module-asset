@@ -402,6 +402,24 @@ TEST_CASE(asset, model_collision) {
                cooked.collision.primitives.size() == 1 && cooked.collision.primitives[0].size.x == 2.0f);
     removeFile(sidecar);
 
+    // Attach points: read, cooked, and placed on a joint
+    TEST_CHECK(writeTextFile(sidecar, "attach grip 1 0 0 0 0 0 right hand\n"));
+    asset::CookedModel held, loaded;
+    TEST_CHECK(asset::importModel(file, held, nullptr, error) && asset::readCookedModel(asset::writeCookedModel(held), loaded, error));
+    TEST_CHECK(loaded.attachPoints.size() == 1 && loaded.attachPoints[0].joint == "right hand" && loaded.attachPoints[0].position.x == 1.0f);
+    {
+        asset::Skeleton skeleton;
+        skeleton.joints.resize(1);
+        skeleton.joints[0].name = "right hand";
+        skeleton.joints[0].rest.translation = {0.0f, 2.0f, 0.0f};
+        Vec3 at;
+        Quat turned;
+        TEST_CHECK(!loaded.attachPoints.empty() &&
+                   asset::attachPlace(skeleton, {}, loaded.attachPoints[0], {0, 0, 5}, {}, {1, 1, 1}, at, turned) && at.x == 1.0f && at.y == 2.0f &&
+                   at.z == 5.0f);
+    }
+    removeFile(sidecar);
+
     // Bodies. The model is 2 x 1 x 1 m with its corner at the origin (z mirrored by the import)
     physics::PhysicsWorld world;
     TEST_CHECK(world.init(256, 1));

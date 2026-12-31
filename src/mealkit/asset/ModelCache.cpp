@@ -567,6 +567,7 @@ bool ModelCache::finish(const std::string& path, Prepared& in, Model& out) {
     model.boundsMax = cooked.boundsMax;
     model.hullPoints = std::move(cooked.hullPoints);
     model.collision = std::move(cooked.collision);
+    model.attachPoints = std::move(cooked.attachPoints);
     model.collisionTriangles = std::move(in.collision);
     model.bones = cooked.bones;
     model.skeleton = std::move(cooked.skeleton);
@@ -830,6 +831,12 @@ u64 ModelCache::hashModels(const scene::Scene& scene) {
             h.add(static_cast<u64>(model->collision.kind));
             h.add(static_cast<u64>(model->collision.primitives.size()));
             h.bytes(model->collision.primitives.data(), model->collision.primitives.size() * sizeof(CollisionPrimitive));
+        }
+        for (const AttachPoint& p : model->attachPoints) { // game code can place things the simulation reads by them
+            h.bytes(p.name.data(), p.name.size() + 1);
+            h.bytes(p.joint.data(), p.joint.size() + 1);
+            h.add(p.position);
+            h.add(p.rotation);
         }
         for (const ModelPiece& p : model->pieces) { // nothing for models without: their hash is what it was
             h.add(p.center);

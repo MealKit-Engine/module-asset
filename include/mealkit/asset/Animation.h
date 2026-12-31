@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mealkit/asset/CollisionImport.h"
 #include "mealkit/core/Math.h"
 #include "mealkit/asset/MeshData.h"
 
@@ -59,6 +60,11 @@ void sampleMorphs(const AnimationClip& clip, u32 count, f32 seconds, bool loop, 
 void restPose(const Skeleton& skeleton, std::vector<JointPose>& out);
 // Joint world matrices (glTF space, row vectors, including the root node transform)
 void jointMatrices(const Skeleton& skeleton, const std::vector<JointPose>& pose, std::vector<Mat4>& out);
+
+// Where something held at an attach point stands, for an object with that model: MealKit coordinates, like the object's own. The joint's scale is
+// left out (an armature exported at 0.01 does not shrink what it holds). false: the skeleton has no such joint
+bool attachPlace(const Skeleton& skeleton, const std::vector<JointPose>& pose, const AttachPoint& point, Vec3 objectPosition, Quat objectRotation,
+                 Vec3 objectScale, Vec3& position, Quat& rotation);
 // View palette: joint world × inverse bind, in MealKit coordinates (z flipped). Passed directly to the renderer's drawSkinned
 void skinPalette(const Skeleton& skeleton, const std::vector<JointPose>& pose, std::vector<BoneMatrix>& out);
 
