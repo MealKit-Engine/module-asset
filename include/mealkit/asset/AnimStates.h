@@ -35,6 +35,23 @@
 //     clip wave
 //     loop false                    ← also speed <n>, blendIn <seconds>
 //     -> idle if end
+// Layers play on top of those states, each with states of its own (the first is its entry state), in the file's order:
+//   layer upper
+//     mask spine                    ← the joint and everything under it; "mask <joint> <0..1>" for a part, the nearest named joint above counts
+//     weight aiming                 ← parameter (or number) 0..1, 1 without the line
+//   state none
+//     empty                         ← shows what is under the layer; going to and from it fades the layer
+//     -> shoot on fire
+//   state shoot
+//     clip shoot
+//     loop false
+//     -> none if end
+//   layer breath
+//     additive                      ← adds how far each clip has moved from its own first frame; "additive <clip>": from that clip's first frame
+//   state breathe
+//     clip breathe
+// Without a mask line a layer moves the whole body. Transitions stay inside a layer, and every layer sees the same parameters and triggers,
+// so the game code is the same with layers as without. rootMotion is only for the states before the first layer.
 // Conditions: param > < >= <= == != number, "param" (> 0.5), "!param" (< 0.5), "end" (non-looping clip finished), joined by "and".
 // Parameters (speed, grounded, ...) and triggers are set by game view code every frame (AnimParams).
 namespace mealkit::asset {
@@ -78,15 +95,26 @@ public:
         std::string blendParam, blendParam2; // blendParam2 set = 2D blend space (points are not sorted)
         std::string rootMotion;
         bool rootSim = false, rootSimY = false; // the simulation applies the travel (`sim`), vertical too (`sim y`)
+        bool empty = false; // layers only: shows what is under the layer
         bool loop = true;
         f32 speed = 1.0f;
         f32 blendIn = 0.15f;
         std::vector<Transition> transitions;
         std::vector<std::pair<f32, std::string>> events; // cycle fraction, feedback reaction
     };
+    struct Layer {
+        std::string name;
+        std::vector<std::pair<std::string, f32>> mask; // joint, weight of it and what is under it. Empty = the whole body
+        bool additive = false;
+        std::string additiveFrom; // clip whose first frame the difference is taken from ("" = each clip's own)
+        std::string weightParam;  // "" = the number
+        f32 weight = 1.0f;
+        std::vector<State> states;
+    };
     struct Set {
         std::string name;
         std::vector<State> states;
+        std::vector<Layer> layers; // on top of the states, in this order
     };
 
     // Parses one .anim file's text as set `setName` (replaces a set of that name). Problems go to errors as "path(line): message";
@@ -119,16 +147,20 @@ struct AnimInstance {
     bool wrapped = false;               // the last update wrapped a looping phase past 1
     f32 fade = 1.0f;                    // 0..1 progress from `from` to `state`
     f32 fadeSeconds = 0.0f;
+    std::vector<AnimInstance> layers;   // the playback of each of the set's layers (their own `layers` stay empty)
+    f32 weight = 1.0f;                  // a layer's weight at the last update
 };
 
 // Advances one character: transitions, playback, events (feedback row names fired this update are appended to events).
-// set changes restart at the entry state. Consumes params.triggers
+// set changes restart at the entry state. Consumes params.triggers. A layer of weight 0 plays on but fires no events.
+// The same states, clips, parameters and dt give the same result
 void updateAnim(const AnimStates& states, i32 set, const std::vector<AnimationClip>& clips, AnimInstance& anim,
                 AnimParams& params, f32 dt, std::vector<std::string>* events = nullptr);
-// Current pose (rest pose if not started)
+// Current pose, layers included (rest pose if not started)
 void animPose(const AnimStates& states, const Skeleton& skeleton, const std::vector<AnimationClip>& clips,
               const AnimInstance& anim, std::vector<JointPose>& out);
-// Morph target weights of the same moment (faces: asset/Deform.h). Clips that move no targets count with the rest weights
+// Morph target weights of the same moment (faces: asset/Deform.h). Clips that move no targets count with the rest weights,
+// in a layer they leave the face as it is. A layer's mask is about joints: its shape keys count whole
 void animMorphs(const AnimStates& states, const std::vector<MorphTarget>& targets, const std::vector<AnimationClip>& clips,
                 const AnimInstance& anim, std::vector<f32>& out);
 
