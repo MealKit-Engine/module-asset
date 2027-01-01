@@ -1160,6 +1160,8 @@ bool importModel(const std::string& path, CookedModel& model, TextureCompressor 
                     md.shadeMultiplyTexture = model.notes[materialIndex].mtoon.shadeTexture = picture(toon->shade, TextureUsage::Color);
                     md.shadingShiftTexture = picture(toon->shift, TextureUsage::Linear);
                     md.shadingShiftTextureScale = toon->shiftScale;
+                    md.matcapTexture = picture(toon->matcap, TextureUsage::Color);
+                    md.rimMultiplyTexture = picture(toon->rim, TextureUsage::Color);
                     if (md.features & kMaterialOutline) md.outlineWidthMultiplyTexture = picture(toon->outlineWidth, TextureUsage::Linear);
                     ignored.insert(ignored.end(), toon->ignored.begin(), toon->ignored.end());
                 } else if (m->unlit) {

@@ -359,6 +359,14 @@ TEST_CASE(asset, material_instance_text) {
     TEST_CHECK(t.features == (asset::kMaterialToon | asset::kMaterialOutline) && t.outlineWidthMode == asset::kOutlineScreen && t.outlineSmoothNormals == 1 && t.shadeColor[2] == 0.4f && t.outlineColor[2] == 0.2f);
     TEST_CHECK(t.shadingShift == -0.1f && t.shadingToony == 0.8f && t.shadingShiftTextureScale == 2.0f && t.giEqualization == 0.7f && t.receiveShadow == 0.5f && t.outlineWidth == 0.002f && t.outlineLightingMix == 0.25f);
     TEST_CHECK(m.shadeMultiplyTexture == "textures/shade.png" && m.shadingShiftTexture == "" && m.shadingRampTexture == "textures/a ramp.png" && m.outlineWidthMultiplyTexture);
+    TEST_CHECK(asset::parseMaterialInstance(head + "matcapColor 0.5 1 1\nparametricRimColor 0 0.5 0\nhairHighlightColor 0.25 0.25 0.5\nparametricRimFresnelPower 3\nparametricRimLift -0.25\nrimLightingMix 0.5\n"
+                                            "hairHighlightPosition 0.5\nhairHighlightWidth 0.25\nhairHighlightSoftness 0\nhairHighlightShiftTextureScale -0.5\nfaceShadowCenter 0.25\nmatcapTexture textures/ball.png\nrimMultiplyTexture none\n"
+                                            "hairHighlightTexture textures/ring.png\nhairHighlightShiftTexture textures/strands.png\nfaceShadowTexture textures/face.png\n", m, error));
+    asset::MaterialData shine;
+    asset::applyMaterialInstance(m, shine);
+    TEST_CHECK(shine.features == 0 && shine.matcapColor[0] == 0.5f && shine.parametricRimColor[1] == 0.5f && shine.parametricRimFresnelPower == 3.0f && shine.parametricRimLift == -0.25f && shine.rimLightingMix == 0.5f);
+    TEST_CHECK(shine.hairHighlightColor[2] == 0.5f && shine.hairHighlightPosition == 0.5f && shine.hairHighlightWidth == 0.25f && shine.hairHighlightSoftness == 0.0f && shine.hairHighlightShiftTextureScale == -0.5f && shine.faceShadowCenter == 0.25f);
+    TEST_CHECK(m.matcapTexture == "textures/ball.png" && m.rimMultiplyTexture == "" && m.hairHighlightTexture && m.hairHighlightShiftTexture && m.faceShadowTexture == "textures/face.png");
     TEST_CHECK(asset::parseMaterialInstance(head + "toon 0\noutlineWidthMode none\n", m, error));
     asset::applyMaterialInstance(m, t);
     TEST_CHECK(t.features == 0 && t.shadingToony == 0.8f);
@@ -1234,7 +1242,7 @@ GltfFile avatar(bool one) {
     const std::string picture = R"(,"images":[{"bufferView":0,"mimeType":"image/png"}],"textures":[{"source":0},{"source":0}])";
     if (one)
         f.more = picture + R"(,"materials":[{"name":"skin","pbrMetallicRoughness":{"baseColorTexture":{"index":0}},"extensions":{"KHR_materials_unlit":{},
-"VRMC_materials_mtoon":{"specVersion":"1.0","shadeColorFactor":[0.5,0.25,0.125],"shadeMultiplyTexture":{"index":1},"shadingToonyFactor":0.8,"shadingShiftTexture":{"index":1,"scale":0.5},"outlineWidthMode":"worldCoordinates","outlineWidthFactor":0.002,"outlineWidthMultiplyTexture":{"index":0},"matcapTexture":{"index":0}}}},
+"VRMC_materials_mtoon":{"specVersion":"1.0","shadeColorFactor":[0.5,0.25,0.125],"shadeMultiplyTexture":{"index":1},"shadingToonyFactor":0.8,"shadingShiftTexture":{"index":1,"scale":0.5},"outlineWidthMode":"worldCoordinates","outlineWidthFactor":0.002,"outlineWidthMultiplyTexture":{"index":0},"matcapTexture":{"index":0},"rimMultiplyTexture":{"index":1},"matcapFactor":[1,0.5,1],"parametricRimColorFactor":[0,1,0],"parametricRimFresnelPowerFactor":3}}},
 {"name":"cloth","emissiveFactor":[1,1,1],"normalTexture":{"index":0},"pbrMetallicRoughness":{"baseColorTexture":{"index":1,"texCoord":0,"extensions":{"KHR_texture_transform":{"texCoord":1,"offset":[0.25,0.5],"scale":[2,3]}}}},"extensions":{"KHR_materials_unlit":{}}}],
 "extensions":{"VRMC_vrm":{"specVersion":"1.0","humanoid":{"humanBones":{"hips":{"node":0},"head":{"node":1},"leftEye":{"node":2},"rightEye":{"node":3},"jaw":{"node":99}}},
 "expressions":{"preset":{"aa":{"morphTargetBinds":[{"node":4,"index":0,"weight":1}]},
@@ -1250,7 +1258,7 @@ GltfFile avatar(bool one) {
 {"name":"BLINK","presetName":"unknown","binds":[{"mesh":0,"index":1,"weight":100}]}]},
 "firstPerson":{"firstPersonBone":1,"firstPersonBoneOffset":{"x":0,"y":0.1,"z":0.05},"lookAtTypeName":"Bone","lookAtHorizontalInner":{"xRange":90,"yRange":8},"lookAtHorizontalOuter":{"xRange":45,"yRange":12},
 "lookAtVerticalDown":{"xRange":90,"yRange":10},"lookAtVerticalUp":{"xRange":90,"yRange":9}},
-"materialProperties":[{"name":"skin","shader":"VRM/MToon","floatProperties":{"_ShadeShift":0,"_ShadeToony":0.9,"_OutlineWidthMode":1,"_OutlineWidth":0.2},"vectorProperties":{"_ShadeColor":[1,0.5,0,1],"_MainTex":[0,0,1,1]},"textureProperties":{"_MainTex":0,"_ShadeTexture":1,"_SphereAdd":0}},
+"materialProperties":[{"name":"skin","shader":"VRM/MToon","floatProperties":{"_ShadeShift":0,"_ShadeToony":0.9,"_OutlineWidthMode":1,"_OutlineWidth":0.2,"_RimFresnelPower":3,"_RimLightingMix":1},"vectorProperties":{"_ShadeColor":[1,0.5,0,1],"_RimColor":[0,1,0,1],"_MainTex":[0,0,1,1]},"textureProperties":{"_MainTex":0,"_ShadeTexture":1,"_SphereAdd":0,"_RimTexture":1}},
 {"name":"cloth","shader":"VRM/UnlitTexture","vectorProperties":{"_MainTex":[0.25,0.5,2,3]}}]}})";
     return f;
 }
@@ -1351,12 +1359,14 @@ TEST_CASE(asset, vrm) {
 
         const size_t skin = m[one].notes[0].name == "skin" ? 0 : 1, cloth = 1 - skin;
         const asset::MtoonData& toon = m[one].notes[skin].mtoon;
-        TEST_CHECK(toon.used && toon.shadeTexture == m[one].materials[skin].baseColorTexture && m[one].textures.size() == (one ? 2u : 1u) && toon.outline == asset::MtoonOutline::World && std::abs(toon.outlineWidth - 0.002f) < 1e-6f && !m[one].notes[skin].ignored.empty());
+        TEST_CHECK(toon.used && toon.shadeTexture == m[one].materials[skin].baseColorTexture && m[one].textures.size() == (one ? 2u : 1u) && toon.outline == asset::MtoonOutline::World && std::abs(toon.outlineWidth - 0.002f) < 1e-6f && m[one].notes[skin].ignored.empty());
         TEST_CHECK(std::abs(toon.shadeColor[1] - (one ? 0.25f : 0.214041f)) < 1e-4f && std::abs(toon.shadingToony - (one ? 0.8f : 0.95f)) < 1e-4f);
         const asset::MaterialData& drawn = m[one].materials[skin];
         TEST_CHECK((drawn.features & asset::kMaterialToon) && (drawn.features & asset::kMaterialOutline) && drawn.shadeMultiplyTexture == toon.shadeTexture && drawn.shadeColor[1] == toon.shadeColor[1] && drawn.shadingToony == toon.shadingToony);
         TEST_CHECK(drawn.outlineWidthMode == asset::kOutlineWorld && drawn.outlineWidth == toon.outlineWidth && drawn.outlineSmoothNormals == 1 && drawn.outlineLightingMix == (one ? 1.0f : 0.0f));
         TEST_CHECK(one ? drawn.shadingShiftTexture == 1 && drawn.outlineWidthMultiplyTexture == 1 && drawn.shadingShiftTextureScale == 0.5f : drawn.shadingShiftTexture == asset::kNoTexture);
+        TEST_CHECK(drawn.matcapTexture == m[one].materials[skin].baseColorTexture && drawn.matcapColor[1] == (one ? 0.5f : 1.0f) && drawn.rimMultiplyTexture < m[one].textures.size());
+        TEST_CHECK(drawn.parametricRimColor[1] == 1.0f && drawn.parametricRimColor[0] == 0.0f && drawn.parametricRimFresnelPower == 3.0f && drawn.parametricRimLift == 0.0f && drawn.rimLightingMix == 1.0f);
         TEST_CHECK(!(m[one].materials[cloth].features & (asset::kMaterialToon | asset::kMaterialOutline)));
         TEST_CHECK(m[one].materials[skin].metallic == 0.0f && !(m[one].materials[skin].features & asset::kMaterialUnlit)); // MToon is lit
         TEST_CHECK((m[one].materials[cloth].features & asset::kMaterialUnlit) && m[one].materials[cloth].emissive[0] == 0.0f && m[one].materials[cloth].normalTexture == asset::kNoTexture && !m[one].notes[cloth].mtoon.used);
@@ -1615,6 +1625,8 @@ TEST_CASE(asset, material_extras) {
     std::vector<std::string> toonProblems;
     asset::applyMaterialExtras(R"({"mealkit_shadeColor": [0.5, 0.2, 0.1], "mealkit_shadingShift": -0.25, "mealkit_outlineWidthMode": 1, "mealkit_outlineSmoothNormals": 1})", t, toonProblems);
     TEST_CHECK(toonProblems.empty() && t.features == 0 && t.shadingShift == -0.25f && t.outlineWidthMode == asset::kOutlineScreen && t.outlineSmoothNormals == 1);
+    asset::applyMaterialExtras(R"({"mealkit_parametricRimColor": [0, 0, 0.5], "mealkit_parametricRimLift": -0.5, "mealkit_hairHighlightColor": [1, 1, 1], "mealkit_hairHighlightPosition": -0.25})", t, toonProblems);
+    TEST_CHECK(toonProblems.empty() && t.features == 0 && t.parametricRimColor[2] == 0.5f && t.parametricRimLift == -0.5f && t.hairHighlightColor[0] == 1.0f && t.hairHighlightPosition == -0.25f);
     asset::applyMaterialExtras(R"({"mealkit_toon": 1, "mealkit_outline": 0.002, "mealkit_receiveShadow": 0})", t, toonProblems);
     TEST_CHECK(toonProblems.empty() && t.features == (render::kMaterialToon | render::kMaterialOutline) && t.shadingToony == 1.0f && t.receiveShadow == 0.0f && t.shadeColor[1] == 0.2f);
     asset::applyMaterialExtras(nullptr, d, problems); // no extras

@@ -22,6 +22,23 @@
 //   outlineWidthMultiplyTexture textures/face_outline.png
 //   outlineLightingMix 0
 //   outlineSmoothNormals 1                            0 or 1
+// Toon look: added light (off while the color is black or there is no picture) and the face shadow map
+//   matcapTexture textures/hair_matcap.png
+//   matcapColor 1 1 1               (linear)
+//   parametricRimColor 0.3 0.3 0.4  (linear)
+//   parametricRimFresnelPower 5
+//   parametricRimLift 0
+//   rimMultiplyTexture textures/rim_mask.png
+//   rimLightingMix 1
+//   hairHighlightColor 0.5 0.5 0.6  (linear)
+//   hairHighlightPosition 0.35
+//   hairHighlightWidth 0.1
+//   hairHighlightSoftness 0.3
+//   hairHighlightTexture textures/hair_ring.png
+//   hairHighlightShiftTexture textures/hair_strands.png
+//   hairHighlightShiftTextureScale 0.2
+//   faceShadowTexture textures/face_shadow.png
+//   faceShadowCenter 0.5            where the middle of the face is across that picture
 // A line that is left out keeps the base material's value. An object's `material` field takes the file's path ("materials/red.material").
 // Drawing only: not in the content hash (ModelCache::withMaterial)
 #pragma once
@@ -41,12 +58,14 @@ struct MaterialInstance {
     struct Color {
         f32 value[4];
     };
-    std::optional<Color> baseColor, emissive, shadeColor, outlineColor; // all but baseColor use the first three
+    std::optional<Color> baseColor, emissive, shadeColor, outlineColor, matcapColor, parametricRimColor, hairHighlightColor; // all but baseColor use the first three
     std::optional<f32> metallic, roughness, shadingShift, shadingToony, shadingShiftTextureScale, giEqualization, receiveShadow, outlineWidth, outlineLightingMix;
+    std::optional<f32> parametricRimFresnelPower, parametricRimLift, rimLightingMix, hairHighlightPosition, hairHighlightWidth, hairHighlightSoftness, hairHighlightShiftTextureScale, faceShadowCenter;
     std::optional<bool> toon, outlineSmoothNormals;
     enum class Outline : u8 { None, World, Screen };
     std::optional<Outline> outlineWidthMode;
     std::optional<std::string> shadeMultiplyTexture, shadingShiftTexture, shadingRampTexture, outlineWidthMultiplyTexture; // "" = none
+    std::optional<std::string> matcapTexture, rimMultiplyTexture, hairHighlightTexture, hairHighlightShiftTexture, faceShadowTexture;
 };
 
 // false and a reason (English) when the text isn't a material instance of this version
@@ -66,6 +85,11 @@ inline constexpr MaterialPicture kMaterialPictures[] = {
     {"shadingShiftTexture", &MaterialInstance::shadingShiftTexture, TextureUsage::Linear, &MaterialData::shadingShiftTexture},
     {"shadingRampTexture", &MaterialInstance::shadingRampTexture, TextureUsage::Color, &MaterialData::shadingRampTexture},
     {"outlineWidthMultiplyTexture", &MaterialInstance::outlineWidthMultiplyTexture, TextureUsage::Linear, &MaterialData::outlineWidthMultiplyTexture},
+    {"matcapTexture", &MaterialInstance::matcapTexture, TextureUsage::Color, &MaterialData::matcapTexture},
+    {"rimMultiplyTexture", &MaterialInstance::rimMultiplyTexture, TextureUsage::Color, &MaterialData::rimMultiplyTexture},
+    {"hairHighlightTexture", &MaterialInstance::hairHighlightTexture, TextureUsage::Color, &MaterialData::hairHighlightTexture},
+    {"hairHighlightShiftTexture", &MaterialInstance::hairHighlightShiftTexture, TextureUsage::Linear, &MaterialData::hairHighlightShiftTexture},
+    {"faceShadowTexture", &MaterialInstance::faceShadowTexture, TextureUsage::Linear, &MaterialData::faceShadowTexture},
 };
 
 } // namespace mealkit::asset
