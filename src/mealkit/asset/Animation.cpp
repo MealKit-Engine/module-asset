@@ -52,6 +52,31 @@ Quat quatOfAxes(Vec3 x, Vec3 y, Vec3 z) {
     return {(z.x + x.z) / s, (z.y + y.z) / s, 0.25f * s, (x.y - y.x) / s};
 }
 
+Quat conjugate(Quat q) { return {-q.x, -q.y, -q.z, q.w}; }
+
+// Shortest rotation from unit vector a to unit vector b
+Quat arc(Vec3 a, Vec3 b) {
+    const f32 d = dot(a, b);
+    if (d < -0.99999f) {
+        const Vec3 axis = normalize(std::fabs(a.x) < 0.9f ? cross(Vec3{1, 0, 0}, a) : cross(Vec3{0, 1, 0}, a));
+        return {axis.x, axis.y, axis.z, 0.0f};
+    }
+    const Vec3 c = cross(a, b);
+    return normalize(Quat{c.x, c.y, c.z, 1.0f + d});
+}
+
+// A joint below Skeleton::root
+JointPose placeOf(const Skeleton& skeleton, const std::vector<JointPose>& pose, i32 joint) {
+    JointPose p;
+    for (i32 j = joint; j >= 0; j = skeleton.joints[static_cast<size_t>(j)].parent) {
+        const JointPose& up = pose[static_cast<size_t>(j)];
+        const Vec3 v{p.translation.x * up.scale.x, p.translation.y * up.scale.y, p.translation.z * up.scale.z};
+        p.translation = rotate(up.rotation, v) + up.translation;
+        p.rotation = up.rotation * p.rotation;
+    }
+    return p;
+}
+
 } // namespace
 
 Mat4 composeTrs(const JointPose& p) {
@@ -135,11 +160,78 @@ void blendPoses(const std::vector<JointPose>& a, const std::vector<JointPose>& b
     for (size_t j = 0; j < count; ++j) out[j] = lerpPose(a[j], b[j], weight);
 }
 
+void constrainPose(const Skeleton& skeleton, std::vector<JointPose>& pose) { // as the specification's "Implementation notes"
+    if (pose.size() < skeleton.joints.size()) return;
+    for (const JointConstraint& c : skeleton.constraints) {
+        const Skeleton::Joint& joint = skeleton.joints[c.joint];
+        const Quat rest = joint.rest.rotation;
+        Quat to;
+        if (c.kind == ConstraintKind::Aim) {
+            const Quat above = placeOf(skeleton, pose, joint.parent).rotation, now = above * rest;
+            const Vec3 d = placeOf(skeleton, pose, static_cast<i32>(c.source)).translation - placeOf(skeleton, pose, static_cast<i32>(c.joint)).translation;
+            if (!(lengthSq(d) > 1e-12f)) continue;
+            to = conjugate(above) * arc(rotate(now, c.axis), normalize(d)) * now;
+        } else {
+            const Quat from = skeleton.joints[c.source].rest.rotation, turn = conjugate(from) * pose[c.source].rotation; // in the source's own frame
+            to = rest * turn;
+            if (c.kind == ConstraintKind::Roll) {
+                const Quat here = conjugate(rest) * from * turn * conjugate(from) * rest;
+                to = rest * conjugate(arc(c.axis, normalize(rotate(here, c.axis)))) * here;
+            }
+        }
+        pose[c.joint].rotation = c.weight >= 1.0f ? normalize(to) : nlerp(rest, to, c.weight);
+    }
+}
+
+u32 linkConstraints(Skeleton& skeleton) {
+    const size_t count = skeleton.joints.size();
+    std::vector<JointConstraint> open, done;
+    std::vector<u8> waits(count, 0); // has one that isn't in done yet
+    for (JointConstraint c : skeleton.constraints) {
+        if (c.joint >= count || c.source >= count || c.joint == c.source || waits[c.joint] || !(c.weight > 0.0f)) continue;
+        if (c.kind != ConstraintKind::Rotation && !(std::fabs(lengthSq(c.axis) - 1.0f) < 1e-3f)) continue;
+        c.weight = std::min(c.weight, 1.0f);
+        waits[c.joint] = 1;
+        open.push_back(c);
+    }
+    for (bool any = true; any && !open.empty();) {
+        any = false;
+        for (size_t i = 0; i < open.size();) {
+            const JointConstraint c = open[i];
+            bool ready = true, below = false;
+            if (c.kind == ConstraintKind::Aim) { // where both are counts
+                for (i32 j = static_cast<i32>(c.source); j >= 0; j = skeleton.joints[static_cast<size_t>(j)].parent) {
+                    below = below || static_cast<u32>(j) == c.joint;
+                    ready = ready && !waits[static_cast<size_t>(j)];
+                }
+                for (i32 j = skeleton.joints[c.joint].parent; j >= 0; j = skeleton.joints[static_cast<size_t>(j)].parent) ready = ready && !waits[static_cast<size_t>(j)];
+            } else {
+                ready = !waits[c.source];
+            }
+            if (!ready || below) {
+                ++i;
+                continue;
+            }
+            waits[c.joint] = 0;
+            done.push_back(c);
+            open.erase(open.begin() + static_cast<std::ptrdiff_t>(i));
+            any = true;
+        }
+    }
+    const u32 left = static_cast<u32>(skeleton.constraints.size() - done.size());
+    skeleton.constraints = std::move(done);
+    return left;
+}
+
 void jointMatrices(const Skeleton& skeleton, const std::vector<JointPose>& pose, std::vector<Mat4>& out) {
     const size_t count = skeleton.joints.size();
+    thread_local std::vector<JointPose> turned;
+    const bool follow = !skeleton.constraints.empty() && pose.size() >= count;
+    if (follow) turned = pose, constrainPose(skeleton, turned);
+    const std::vector<JointPose>& from = follow ? turned : pose;
     out.resize(count);
     for (size_t j = 0; j < count; ++j) {
-        const Mat4 local = composeTrs(j < pose.size() ? pose[j] : skeleton.joints[j].rest);
+        const Mat4 local = composeTrs(j < from.size() ? from[j] : skeleton.joints[j].rest);
         const i32 parent = skeleton.joints[j].parent;
         out[j] = local * (parent >= 0 ? out[static_cast<size_t>(parent)] : skeleton.root); // parents come first
     }

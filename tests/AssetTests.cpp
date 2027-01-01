@@ -359,6 +359,14 @@ TEST_CASE(asset, material_instance_text) {
     TEST_CHECK(t.features == (asset::kMaterialToon | asset::kMaterialOutline) && t.outlineWidthMode == asset::kOutlineScreen && t.outlineSmoothNormals == 1 && t.shadeColor[2] == 0.4f && t.outlineColor[2] == 0.2f);
     TEST_CHECK(t.shadingShift == -0.1f && t.shadingToony == 0.8f && t.shadingShiftTextureScale == 2.0f && t.giEqualization == 0.7f && t.receiveShadow == 0.5f && t.outlineWidth == 0.002f && t.outlineLightingMix == 0.25f);
     TEST_CHECK(m.shadeMultiplyTexture == "textures/shade.png" && m.shadingShiftTexture == "" && m.shadingRampTexture == "textures/a ramp.png" && m.outlineWidthMultiplyTexture);
+    TEST_CHECK(asset::parseMaterialInstance(head + "matcapColor 0.5 1 1\nparametricRimColor 0 0.5 0\nhairHighlightColor 0.25 0.25 0.5\nparametricRimFresnelPower 3\nparametricRimLift -0.25\nrimLightingMix 0.5\n"
+                                            "hairHighlightPosition 0.5\nhairHighlightWidth 0.25\nhairHighlightSoftness 0\nhairHighlightShiftTextureScale -0.5\nfaceShadowCenter 0.25\nmatcapTexture textures/ball.png\nrimMultiplyTexture none\n"
+                                            "hairHighlightTexture textures/ring.png\nhairHighlightShiftTexture textures/strands.png\nfaceShadowTexture textures/face.png\n", m, error));
+    asset::MaterialData shine;
+    asset::applyMaterialInstance(m, shine);
+    TEST_CHECK(shine.features == 0 && shine.matcapColor[0] == 0.5f && shine.parametricRimColor[1] == 0.5f && shine.parametricRimFresnelPower == 3.0f && shine.parametricRimLift == -0.25f && shine.rimLightingMix == 0.5f);
+    TEST_CHECK(shine.hairHighlightColor[2] == 0.5f && shine.hairHighlightPosition == 0.5f && shine.hairHighlightWidth == 0.25f && shine.hairHighlightSoftness == 0.0f && shine.hairHighlightShiftTextureScale == -0.5f && shine.faceShadowCenter == 0.25f);
+    TEST_CHECK(m.matcapTexture == "textures/ball.png" && m.rimMultiplyTexture == "" && m.hairHighlightTexture && m.hairHighlightShiftTexture && m.faceShadowTexture == "textures/face.png");
     TEST_CHECK(asset::parseMaterialInstance(head + "toon 0\noutlineWidthMode none\n", m, error));
     asset::applyMaterialInstance(m, t);
     TEST_CHECK(t.features == 0 && t.shadingToony == 0.8f);
@@ -828,6 +836,7 @@ struct GltfFile {
         Vec3 translation, scale{1, 1, 1};
         Quat rotation;
         i32 mesh = -1, skin = -1;
+        std::string extensions = {}; // JSON, without the braces around it
     };
     struct Skin {
         std::vector<u32> joints;
@@ -888,6 +897,7 @@ struct GltfFile {
             json += (n ? "," : "") + std::string("{\"name\":\"") + at.name + "\",\"translation\":" + list(at.translation) + ",\"scale\":" + list(at.scale) + ",\"rotation\":" + turn;
             if (at.mesh >= 0) json += ",\"mesh\":" + std::to_string(at.mesh);
             if (at.skin >= 0) json += ",\"skin\":" + std::to_string(at.skin);
+            if (!at.extensions.empty()) json += ",\"extensions\":{" + at.extensions + "}";
             std::string children;
             for (size_t c = 0; c < nodes.size(); ++c)
                 if (nodes[c].parent == static_cast<i32>(n)) children += (children.empty() ? "" : ",") + std::to_string(c);
@@ -1234,7 +1244,7 @@ GltfFile avatar(bool one) {
     const std::string picture = R"(,"images":[{"bufferView":0,"mimeType":"image/png"}],"textures":[{"source":0},{"source":0}])";
     if (one)
         f.more = picture + R"(,"materials":[{"name":"skin","pbrMetallicRoughness":{"baseColorTexture":{"index":0}},"extensions":{"KHR_materials_unlit":{},
-"VRMC_materials_mtoon":{"specVersion":"1.0","shadeColorFactor":[0.5,0.25,0.125],"shadeMultiplyTexture":{"index":1},"shadingToonyFactor":0.8,"shadingShiftTexture":{"index":1,"scale":0.5},"outlineWidthMode":"worldCoordinates","outlineWidthFactor":0.002,"outlineWidthMultiplyTexture":{"index":0},"matcapTexture":{"index":0}}}},
+"VRMC_materials_mtoon":{"specVersion":"1.0","shadeColorFactor":[0.5,0.25,0.125],"shadeMultiplyTexture":{"index":1},"shadingToonyFactor":0.8,"shadingShiftTexture":{"index":1,"scale":0.5},"outlineWidthMode":"worldCoordinates","outlineWidthFactor":0.002,"outlineWidthMultiplyTexture":{"index":0},"matcapTexture":{"index":0},"rimMultiplyTexture":{"index":1},"matcapFactor":[1,0.5,1],"parametricRimColorFactor":[0,1,0],"parametricRimFresnelPowerFactor":3}}},
 {"name":"cloth","emissiveFactor":[1,1,1],"normalTexture":{"index":0},"pbrMetallicRoughness":{"baseColorTexture":{"index":1,"texCoord":0,"extensions":{"KHR_texture_transform":{"texCoord":1,"offset":[0.25,0.5],"scale":[2,3]}}}},"extensions":{"KHR_materials_unlit":{}}}],
 "extensions":{"VRMC_vrm":{"specVersion":"1.0","humanoid":{"humanBones":{"hips":{"node":0},"head":{"node":1},"leftEye":{"node":2},"rightEye":{"node":3},"jaw":{"node":99}}},
 "expressions":{"preset":{"aa":{"morphTargetBinds":[{"node":4,"index":0,"weight":1}]},
@@ -1250,9 +1260,108 @@ GltfFile avatar(bool one) {
 {"name":"BLINK","presetName":"unknown","binds":[{"mesh":0,"index":1,"weight":100}]}]},
 "firstPerson":{"firstPersonBone":1,"firstPersonBoneOffset":{"x":0,"y":0.1,"z":0.05},"lookAtTypeName":"Bone","lookAtHorizontalInner":{"xRange":90,"yRange":8},"lookAtHorizontalOuter":{"xRange":45,"yRange":12},
 "lookAtVerticalDown":{"xRange":90,"yRange":10},"lookAtVerticalUp":{"xRange":90,"yRange":9}},
-"materialProperties":[{"name":"skin","shader":"VRM/MToon","floatProperties":{"_ShadeShift":0,"_ShadeToony":0.9,"_OutlineWidthMode":1,"_OutlineWidth":0.2},"vectorProperties":{"_ShadeColor":[1,0.5,0,1],"_MainTex":[0,0,1,1]},"textureProperties":{"_MainTex":0,"_ShadeTexture":1,"_SphereAdd":0}},
+"materialProperties":[{"name":"skin","shader":"VRM/MToon","floatProperties":{"_ShadeShift":0,"_ShadeToony":0.9,"_OutlineWidthMode":1,"_OutlineWidth":0.2,"_RimFresnelPower":3,"_RimLightingMix":1},"vectorProperties":{"_ShadeColor":[1,0.5,0,1],"_RimColor":[0,1,0,1],"_MainTex":[0,0,1,1]},"textureProperties":{"_MainTex":0,"_ShadeTexture":1,"_SphereAdd":0,"_RimTexture":1}},
 {"name":"cloth","shader":"VRM/UnlitTexture","vectorProperties":{"_MainTex":[0.25,0.5,2,3]}}]}})";
     return f;
+}
+
+// Joints that follow others (VRMC_node_constraint)
+TEST_CASE(asset, joint_constraints) {
+    const auto near = [](Quat a, Quat b) { return std::abs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w) > 1.0f - 1e-6f; };
+    const Quat restA = quatFromAxisAngle(normalize(Vec3{1, 2, 0.5f}), 0.7f), restB = quatFromAxisAngle(normalize(Vec3{-1, 0.3f, 2}), 1.1f);
+    asset::Skeleton s;
+    for (const auto& [name, parent, rest] : {std::tuple{"root", -1, asset::JointPose{{0, 1, 0}, restB, {1, 1, 1}}}, std::tuple{"source", 0, asset::JointPose{{1, 0, 0}, restA, {1, 1, 1}}},
+                                             std::tuple{"follower", 0, asset::JointPose{{-1, 0, 0}, restB, {1, 1, 1}}}, std::tuple{"after", 2, asset::JointPose{{0, 0.5f, 0}, restA, {1, 1, 1}}}}) {
+        s.joints.emplace_back();
+        s.joints.back().name = name;
+        s.joints.back().parent = parent;
+        s.joints.back().rest = rest;
+    }
+    using Kind = asset::ConstraintKind;
+    const auto run = [&](std::vector<asset::JointConstraint> list, std::vector<asset::JointPose>& pose) {
+        s.constraints = std::move(list);
+        const u32 left = asset::linkConstraints(s);
+        asset::constrainPose(s, pose);
+        return left;
+    };
+    const Quat turn = quatFromAxisAngle(normalize(Vec3{0.2f, 1, -0.4f}), 0.9f);
+    std::vector<asset::JointPose> rest, pose;
+    asset::restPose(s, rest);
+    // At rest nothing moves, whichever kind
+    for (const Kind kind : {Kind::Rotation, Kind::Roll}) {
+        pose = rest;
+        TEST_CHECK(run({{2, 1, kind, {0, 1, 0}, 1.0f}}, pose) == 0 && near(pose[2].rotation, restB));
+    }
+    // "after" follows a joint that follows, listed first
+    pose = rest, pose[1].rotation = restA * turn;
+    TEST_CHECK(run({{3, 2, Kind::Rotation, {}, 1.0f}, {2, 1, Kind::Rotation, {}, 1.0f}}, pose) == 0 && near(pose[2].rotation, restB * turn) && near(pose[3].rotation, restA * turn));
+    pose = rest, pose[1].rotation = restA * turn;
+    TEST_CHECK(run({{2, 1, Kind::Rotation, {}, 0.5f}}, pose) == 0 && near(pose[2].rotation, nlerp(restB, restB * turn, 0.5f)));
+    // The palette has them, the pose stays
+    std::vector<Mat4> followed, posed;
+    std::vector<asset::JointPose> before = rest;
+    before[1].rotation = restA * turn;
+    asset::jointMatrices(s, before, followed);
+    TEST_CHECK(near(before[2].rotation, restB));
+    asset::constrainPose(s, before);
+    s.constraints.clear();
+    asset::jointMatrices(s, before, posed);
+    f32 worst = 0.0f;
+    for (size_t j = 0; j < posed.size(); ++j)
+        for (int i = 0; i < 16; ++i) worst = std::max(worst, std::abs(posed[j].m[i / 4][i % 4] - followed[j].m[i / 4][i % 4]));
+    TEST_CHECK(worst < 1e-6f);
+    // Roll: the turn around the axis comes along, bending across it doesn't
+    const Quat around = quatFromAxisAngle({1, 0, 0}, 0.6f), across = quatFromAxisAngle({0, 1, 0}, 0.8f);
+    s.joints[1].rest.rotation = restB; // the same axes: the amount can be told
+    asset::restPose(s, rest);
+    pose = rest, pose[1].rotation = restB * around;
+    TEST_CHECK(run({{2, 1, Kind::Roll, {1, 0, 0}, 1.0f}}, pose) == 0 && near(pose[2].rotation, restB * around));
+    pose = rest, pose[1].rotation = restB * across;
+    TEST_CHECK(run({{2, 1, Kind::Roll, {1, 0, 0}, 1.0f}}, pose) == 0 && near(pose[2].rotation, restB));
+    // Aim: the axis points at the source, wherever that goes
+    pose = rest, pose[1].translation = {0.4f, 2, -1};
+    TEST_CHECK(run({{2, 1, Kind::Aim, {0, 0, -1}, 1.0f}}, pose) == 0 && length(rotate(pose[2].rotation, {0, 0, -1}) - normalize(pose[1].translation - pose[2].translation)) < 1e-4f);
+    // What can't work is left out: a circle, a joint that isn't there, one that follows itself, a second one, aiming at what it carries
+    TEST_CHECK(run({{2, 1, Kind::Rotation, {}, 1.0f}, {1, 2, Kind::Rotation, {}, 1.0f}}, pose) == 2);
+    TEST_CHECK(run({{2, 9, Kind::Rotation, {}, 1.0f}, {2, 2, Kind::Rotation, {}, 1.0f}, {2, 3, Kind::Aim, {1, 0, 0}, 1.0f}}, pose) == 3);
+    TEST_CHECK(run({{2, 1, Kind::Rotation, {}, 1.0f}, {2, 0, Kind::Rotation, {}, 1.0f}}, pose) == 1 && s.constraints[0].source == 1);
+
+    // From files: a plain model, and the same as a VRM 1.0, which is turned half around. The source is on no skin
+    const std::string dir = executableDirectory() + "/test_constraints";
+    TEST_CHECK(createDirectories(dir));
+    std::string error;
+    std::vector<Mat4> world[2];
+    for (const bool avatar : {false, true}) {
+        GltfFile f;
+        f.nodes.push_back({"body", -1, {0, 1, 0}, {1, 1, 1}, restA, -1, -1, {}});
+        f.nodes.push_back({"twist", 0, {0.5f, 0, 0}, {1, 1, 1}, {}, -1, -1, R"("VRMC_node_constraint":{"specVersion":"1.0","constraint":{"roll":{"source":3,"rollAxis":"X","weight":0.5}}})"});
+        f.nodes.push_back({"eye", 1, {0.5f, 0, 0}, {1, 1, 1}, restB, -1, -1, R"("VRMC_node_constraint":{"specVersion":"1.0","constraint":{"aim":{"source":3,"aimAxis":"NegativeZ"}}})"});
+        f.nodes.push_back({"arm", 0, {0.2f, 0.3f, 0.4f}, {1, 1, 1}, restB, -1, -1, {}});
+        f.nodes.push_back({"odd", 2, {0, 0.1f, 0}, {1, 1, 1}, {}, -1, -1, R"("VRMC_node_constraint":{"specVersion":"1.0","constraint":{"rotation":{}}})"});
+        GltfFile::Skin skin;
+        skin.joints = {0, 1, 2, 4};
+        skin.inverseBind.assign(4, Mat4::identity()); // only where the joints go is looked at
+        f.skins.push_back(skin);
+        const u32 mesh = f.addMesh({0, 1, 2, 3}, &skin, {{0, 1, 0}, {0.5f, 1, 0}, {1, 1, 0}, {1, 1.1f, 0}});
+        f.nodes.push_back({"mesh", -1, {}, {1, 1, 1}, {}, static_cast<i32>(mesh), 0, {}});
+        const Quat there = restB * turn;
+        f.clips = {{"move", {{3, true, {restB.x, restB.y, restB.z, restB.w, there.x, there.y, there.z, there.w}}}}};
+        if (avatar) f.more = R"(,"extensions":{"VRMC_vrm":{"specVersion":"1.0","humanoid":{"humanBones":{"hips":{"node":0}}}}})";
+        const std::string file = dir + (avatar ? "/avatar.vrm" : "/plain.gltf");
+        asset::CookedModel read, m;
+        TEST_CHECK(f.write(file) && asset::importModel(file, read, nullptr, error) && asset::readCookedModel(asset::writeCookedModel(read), m, error));
+        TEST_CHECK(m.skeleton.joints.size() == 5 && m.skeleton.constraints.size() == 2 && m.clips.size() == 1);
+        if (m.clips.empty()) return;
+        asset::samplePose(m.skeleton, m.clips[0], 1.0f, false, pose);
+        asset::jointMatrices(m.skeleton, pose, world[avatar]);
+        asset::CookedModel wrong = m;
+        wrong.skeleton.constraints[0].source = 50;
+        TEST_CHECK(!asset::readCookedModel(asset::writeCookedModel(wrong), read, error));
+    }
+    worst = 0.0f;
+    for (size_t j = 0; j < world[0].size(); ++j)
+        for (int i = 0; i < 16; ++i) worst = std::max(worst, std::abs(world[0][j].m[i / 4][i % 4] - world[1][j].m[i / 4][i % 4] * ((i / 4 + i % 4) % 2 ? -1.0f : 1.0f)));
+    TEST_CHECK(worst < 1e-5f);
 }
 
 // VRM 0.x and 1.0: the same hair in both files swings by the same numbers
@@ -1351,12 +1460,14 @@ TEST_CASE(asset, vrm) {
 
         const size_t skin = m[one].notes[0].name == "skin" ? 0 : 1, cloth = 1 - skin;
         const asset::MtoonData& toon = m[one].notes[skin].mtoon;
-        TEST_CHECK(toon.used && toon.shadeTexture == m[one].materials[skin].baseColorTexture && m[one].textures.size() == (one ? 2u : 1u) && toon.outline == asset::MtoonOutline::World && std::abs(toon.outlineWidth - 0.002f) < 1e-6f && !m[one].notes[skin].ignored.empty());
+        TEST_CHECK(toon.used && toon.shadeTexture == m[one].materials[skin].baseColorTexture && m[one].textures.size() == (one ? 2u : 1u) && toon.outline == asset::MtoonOutline::World && std::abs(toon.outlineWidth - 0.002f) < 1e-6f && m[one].notes[skin].ignored.empty());
         TEST_CHECK(std::abs(toon.shadeColor[1] - (one ? 0.25f : 0.214041f)) < 1e-4f && std::abs(toon.shadingToony - (one ? 0.8f : 0.95f)) < 1e-4f);
         const asset::MaterialData& drawn = m[one].materials[skin];
         TEST_CHECK((drawn.features & asset::kMaterialToon) && (drawn.features & asset::kMaterialOutline) && drawn.shadeMultiplyTexture == toon.shadeTexture && drawn.shadeColor[1] == toon.shadeColor[1] && drawn.shadingToony == toon.shadingToony);
         TEST_CHECK(drawn.outlineWidthMode == asset::kOutlineWorld && drawn.outlineWidth == toon.outlineWidth && drawn.outlineSmoothNormals == 1 && drawn.outlineLightingMix == (one ? 1.0f : 0.0f));
         TEST_CHECK(one ? drawn.shadingShiftTexture == 1 && drawn.outlineWidthMultiplyTexture == 1 && drawn.shadingShiftTextureScale == 0.5f : drawn.shadingShiftTexture == asset::kNoTexture);
+        TEST_CHECK(drawn.matcapTexture == m[one].materials[skin].baseColorTexture && drawn.matcapColor[1] == (one ? 0.5f : 1.0f) && drawn.rimMultiplyTexture < m[one].textures.size());
+        TEST_CHECK(drawn.parametricRimColor[1] == 1.0f && drawn.parametricRimColor[0] == 0.0f && drawn.parametricRimFresnelPower == 3.0f && drawn.parametricRimLift == 0.0f && drawn.rimLightingMix == 1.0f);
         TEST_CHECK(!(m[one].materials[cloth].features & (asset::kMaterialToon | asset::kMaterialOutline)));
         TEST_CHECK(m[one].materials[skin].metallic == 0.0f && !(m[one].materials[skin].features & asset::kMaterialUnlit)); // MToon is lit
         TEST_CHECK((m[one].materials[cloth].features & asset::kMaterialUnlit) && m[one].materials[cloth].emissive[0] == 0.0f && m[one].materials[cloth].normalTexture == asset::kNoTexture && !m[one].notes[cloth].mtoon.used);
@@ -1425,6 +1536,17 @@ TEST_CASE(asset, vrm) {
     setProjectRoot(dir);
     {
         asset::ModelCache models;
+        {
+            // Moves in a file of their own, through the cache: turned like the avatar
+            GltfFile moves = avatar(true);
+            moves.meshes.clear(), moves.skins.clear(), moves.corners.clear(), moves.shapes.clear(), moves.more.clear();
+            moves.nodes.resize(4);
+            moves.clips[0].first = "made apart";
+            TEST_CHECK(moves.write(dir + "/assets/moves.gltf") && avatar(true).write(dir + "/assets/moving.vrm") && writeTextFile(dir + "/assets/moving.vrm.import", "@format import 1\nanimations moves.gltf\n"));
+            const asset::Model* moving = models.get("moving.vrm");
+            const asset::AnimationClip* apart = moving ? asset::findClip(moving->clips, "made apart") : nullptr;
+            TEST_CHECK(apart && apart->sharedTurned);
+        }
         const asset::Model* model = models.get("one.vrm");
         TEST_CHECK(model && model->vrm.valid());
         if (model) {
@@ -1615,6 +1737,8 @@ TEST_CASE(asset, material_extras) {
     std::vector<std::string> toonProblems;
     asset::applyMaterialExtras(R"({"mealkit_shadeColor": [0.5, 0.2, 0.1], "mealkit_shadingShift": -0.25, "mealkit_outlineWidthMode": 1, "mealkit_outlineSmoothNormals": 1})", t, toonProblems);
     TEST_CHECK(toonProblems.empty() && t.features == 0 && t.shadingShift == -0.25f && t.outlineWidthMode == asset::kOutlineScreen && t.outlineSmoothNormals == 1);
+    asset::applyMaterialExtras(R"({"mealkit_parametricRimColor": [0, 0, 0.5], "mealkit_parametricRimLift": -0.5, "mealkit_hairHighlightColor": [1, 1, 1], "mealkit_hairHighlightPosition": -0.25})", t, toonProblems);
+    TEST_CHECK(toonProblems.empty() && t.features == 0 && t.parametricRimColor[2] == 0.5f && t.parametricRimLift == -0.5f && t.hairHighlightColor[0] == 1.0f && t.hairHighlightPosition == -0.25f);
     asset::applyMaterialExtras(R"({"mealkit_toon": 1, "mealkit_outline": 0.002, "mealkit_receiveShadow": 0})", t, toonProblems);
     TEST_CHECK(toonProblems.empty() && t.features == (render::kMaterialToon | render::kMaterialOutline) && t.shadingToony == 1.0f && t.receiveShadow == 0.0f && t.shadeColor[1] == 0.2f);
     asset::applyMaterialExtras(nullptr, d, problems); // no extras

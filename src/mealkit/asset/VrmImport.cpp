@@ -206,7 +206,9 @@ void readMtoon(const Json& j, VrmSource::Material& out) {
     m.uvScroll[0] = j["uvAnimationScrollXSpeedFactor"].real(0.0f);
     m.uvScroll[1] = j["uvAnimationScrollYSpeedFactor"].real(0.0f);
     m.uvRotation = j["uvAnimationRotationSpeedFactor"].real(0.0f);
-    unused(out, j, {{"matcapTexture", "matcap"}, {"rimMultiplyTexture", "rim"}, {"uvAnimationMaskTexture", "uv animation mask"}});
+    out.matcap = j["matcapTexture"]["index"].index();
+    out.rim = j["rimMultiplyTexture"]["index"].index();
+    unused(out, j, {{"uvAnimationMaskTexture", "uv animation mask"}});
 }
 
 // A shader of 0.x by its name, with Unity's property names
@@ -240,7 +242,9 @@ void readMaterial0(const Json& j, cgltf_material& gltf, VrmSource::Material& out
     m.shadingToony = std::clamp((2.0f - (lit - shift)) * 0.5f, 0.0f, 1.0f);
     m.giEqualization = std::clamp(1.0f - number["_IndirectLightIntensity"].real(0.1f), 0.0f, 1.0f);
     m.receiveShadow = std::clamp(number["_ReceiveShadowRate"].real(1.0f), 0.0f, 1.0f);
-    for (f32& c : m.matcapColor) c = picture["_SphereAdd"].index() >= 0 ? 1.0f : 0.0f;
+    out.matcap = picture["_SphereAdd"].index();
+    out.rim = picture["_RimTexture"].index(); // 1.0 also multiplies the matcap with it
+    for (f32& c : m.matcapColor) c = out.matcap >= 0 ? 1.0f : 0.0f;
     color(vector["_RimColor"], m.rimColor, true);
     m.rimPower = number["_RimFresnelPower"].real(1.0f);
     m.rimLift = number["_RimLift"].real(0.0f);
@@ -254,7 +258,7 @@ void readMaterial0(const Json& j, cgltf_material& gltf, VrmSource::Material& out
     m.uvScroll[0] = number["_UvAnimScrollX"].real(0.0f);
     m.uvScroll[1] = -number["_UvAnimScrollY"].real(0.0f);
     m.uvRotation = number["_UvAnimRotation"].real(0.0f) * 6.2831853f;
-    unused(out, picture, {{"_ReceiveShadowTexture", "shadow receiving"}, {"_ShadingGradeTexture", "shading grade"}, {"_SphereAdd", "matcap"}, {"_RimTexture", "rim"}, {"_UvAnimMaskTexture", "uv animation mask"}});
+    unused(out, picture, {{"_ReceiveShadowTexture", "shadow receiving"}, {"_ShadingGradeTexture", "shading grade"}, {"_UvAnimMaskTexture", "uv animation mask"}});
 }
 
 Vec3 vec3(const Json& list, Vec3 otherwise = {}) {
@@ -448,6 +452,27 @@ void readVrm1(const Json& vrm, const cgltf_data& data, VrmSource& out) {
     }
 }
 
+// VRMC_node_constraint: on the node that follows, also in a model that is no avatar
+void readConstraint(const Json& j, u32 node, VrmSource& out) {
+    const Json& list = j["constraint"];
+    for (const auto& [key, kind] : {std::pair{"rotation", ConstraintKind::Rotation}, std::pair{"roll", ConstraintKind::Roll}, std::pair{"aim", ConstraintKind::Aim}}) {
+        const Json& from = list[key];
+        if (from.kind != Json::Kind::Object) continue;
+        JointConstraint c;
+        c.joint = node;
+        c.source = static_cast<u32>(from["source"].index()); // none: out of range, left out with the others
+        c.kind = kind;
+        c.weight = std::clamp(from["weight"].real(1.0f), 0.0f, 1.0f);
+        const std::string& axis = from[kind == ConstraintKind::Aim ? "aimAxis" : "rollAxis"].text; // "PositiveX", "NegativeZ", "Y"
+        const f32 way = axis.rfind("Negative", 0) == 0 ? -1.0f : 1.0f;
+        const char last = axis.empty() ? 'X' : axis.back();
+        c.axis = {last == 'X' ? way : 0.0f, last == 'Y' ? way : 0.0f, last == 'Z' ? way : 0.0f};
+        out.constraints.push_back(c);
+        return;
+    }
+    out.problems.push_back("a node constraint is of an unknown kind (left out)");
+}
+
 } // namespace
 
 void readVrm(cgltf_data& data, VrmSource& out) {
@@ -469,8 +494,13 @@ void readVrm(cgltf_data& data, VrmSource& out) {
         if (!parse(text, springs)) out.problems.push_back("its spring bones are damaged (left out)");
         else readSprings1(springs, data, out);
     }
+    for (cgltf_size i = 0; i < data.nodes_count; ++i)
+        if (const char* text = extension(data.nodes[i].extensions, data.nodes[i].extensions_count, "VRMC_node_constraint")) {
+            if (Json j; parse(text, j)) readConstraint(j, static_cast<u32>(i), out);
+            else out.problems.push_back("a node constraint is damaged (left out)");
+        }
     for (VrmSource::Material& m : out.materials)
-        for (i32* t : {&m.shade, &m.shift, &m.outlineWidth})
+        for (i32* t : {&m.shade, &m.shift, &m.outlineWidth, &m.matcap, &m.rim})
             if (*t >= 0 && static_cast<cgltf_size>(*t) >= data.textures_count) *t = -1;
     for (cgltf_size i = 0; i < data.materials_count; ++i) {
         cgltf_material& m = data.materials[i];
@@ -494,6 +524,11 @@ void applyMtoon(const MtoonData& m, MaterialData& out) {
     out.shadingToony = m.shadingToony;
     out.giEqualization = m.giEqualization;
     out.receiveShadow = m.receiveShadow;
+    std::copy(std::begin(m.matcapColor), std::end(m.matcapColor), out.matcapColor);
+    std::copy(std::begin(m.rimColor), std::end(m.rimColor), out.parametricRimColor);
+    out.parametricRimFresnelPower = m.rimPower;
+    out.parametricRimLift = m.rimLift;
+    out.rimLightingMix = m.rimLightingMix;
     if (m.outline == MtoonOutline::None || m.outlineWidth <= 0.0f) return;
     out.features |= kMaterialOutline;
     out.outlineWidthMode = m.outline == MtoonOutline::Screen ? kOutlineScreen : kOutlineWorld;

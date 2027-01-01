@@ -44,7 +44,7 @@ struct MaterialInfo {
     u32 gpuIndex = 0;                  // the renderer's material table index (vertex material of the lods; 0 without a renderer)
     u32 gpuTextures[4] = {kNoTexture, kNoTexture, kNoTexture, kNoTexture}; // renderer texture indices of the four slots (terrain layers)
     u32 gpuOcclusionTexture = kNoTexture;    // the same for data.occlusionTexture
-    u32 gpuToonTextures[4] = {kNoTexture, kNoTexture, kNoTexture, kNoTexture}; // the same, in the order of kMaterialPictures (asset/MaterialInstance.h)
+    u32 gpuToonTextures[9] = {kNoTexture, kNoTexture, kNoTexture, kNoTexture, kNoTexture, kNoTexture, kNoTexture, kNoTexture, kNoTexture}; // the same, in the order of kMaterialPictures (asset/MaterialInstance.h)
     std::string surface;                     // its surface shader ("" = none) and the values it gives it (material instances)
     std::vector<SurfaceValue> surfaceValues;
     MtoonData mtoon; // shadeTexture: the renderer's index

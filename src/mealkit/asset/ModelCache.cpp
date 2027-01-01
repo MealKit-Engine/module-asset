@@ -107,6 +107,14 @@ const FeatureKey kFeatureKeys[] = {
     {"shadingShift", "Toon shade shift (-1..1, above 0 = more lit)", kMaterialToon, false, offsetof(MaterialData, shadingShift), false, FeatureKey::Signed},
     {"receiveShadow", "Toon shadows received (0..1)", kMaterialToon, false, offsetof(MaterialData, receiveShadow), false},
     {"giEqualization", "Toon even ambient light (0..1)", kMaterialToon, false, offsetof(MaterialData, giEqualization), false},
+    {"parametricRimColor", "Toon rim light color", kMaterialToon, true, offsetof(MaterialData, parametricRimColor)},
+    {"parametricRimFresnelPower", "Toon rim light narrowness", kMaterialToon, false, offsetof(MaterialData, parametricRimFresnelPower), false},
+    {"parametricRimLift", "Toon rim light reach (-1..1)", kMaterialToon, false, offsetof(MaterialData, parametricRimLift), false, FeatureKey::Signed},
+    {"rimLightingMix", "Toon rim and matcap take the light (0..1)", kMaterialToon, false, offsetof(MaterialData, rimLightingMix), false},
+    {"hairHighlightColor", "Toon hair highlight color", kMaterialToon, true, offsetof(MaterialData, hairHighlightColor)},
+    {"hairHighlightPosition", "Toon hair highlight height (-1..1)", kMaterialToon, false, offsetof(MaterialData, hairHighlightPosition), false, FeatureKey::Signed},
+    {"hairHighlightWidth", "Toon hair highlight width", kMaterialToon, false, offsetof(MaterialData, hairHighlightWidth), false},
+    {"hairHighlightSoftness", "Toon hair highlight soft edge (0..1)", kMaterialToon, false, offsetof(MaterialData, hairHighlightSoftness), false},
     {"wind", "Wind sway (m, vertex alpha)", kMaterialWind, false, offsetof(MaterialData, windStrength)},
     {"rim", "Rim light strength", kMaterialRim, false, offsetof(MaterialData, rimStrength)},
     {"rimColor", "Rim light color", kMaterialRim, true, offsetof(MaterialData, rimColor)},
@@ -410,12 +418,18 @@ constexpr InstanceLine<f32> kInstanceNumbers[] = {
     {"metallic", &M::metallic, &D::metallic}, {"roughness", &M::roughness, &D::roughness}, {"shadingShift", &M::shadingShift, &D::shadingShift},
     {"shadingToony", &M::shadingToony, &D::shadingToony}, {"shadingShiftTextureScale", &M::shadingShiftTextureScale, &D::shadingShiftTextureScale},
     {"giEqualization", &M::giEqualization, &D::giEqualization}, {"receiveShadow", &M::receiveShadow, &D::receiveShadow},
-    {"outlineWidth", &M::outlineWidth, &D::outlineWidth}, {"outlineLightingMix", &M::outlineLightingMix, &D::outlineLightingMix}};
+    {"outlineWidth", &M::outlineWidth, &D::outlineWidth}, {"outlineLightingMix", &M::outlineLightingMix, &D::outlineLightingMix},
+    {"parametricRimFresnelPower", &M::parametricRimFresnelPower, &D::parametricRimFresnelPower}, {"parametricRimLift", &M::parametricRimLift, &D::parametricRimLift},
+    {"rimLightingMix", &M::rimLightingMix, &D::rimLightingMix}, {"hairHighlightPosition", &M::hairHighlightPosition, &D::hairHighlightPosition},
+    {"hairHighlightWidth", &M::hairHighlightWidth, &D::hairHighlightWidth}, {"hairHighlightSoftness", &M::hairHighlightSoftness, &D::hairHighlightSoftness},
+    {"hairHighlightShiftTextureScale", &M::hairHighlightShiftTextureScale, &D::hairHighlightShiftTextureScale},
+    {"faceShadowCenter", &M::faceShadowCenter, &D::faceShadowCenter}};
 constexpr struct {
     const char* key;
     std::optional<M::Color> M::*value;
     int count;
-} kInstanceColors[] = {{"baseColor", &M::baseColor, 4}, {"emissive", &M::emissive, 3}, {"shadeColor", &M::shadeColor, 3}, {"outlineColor", &M::outlineColor, 3}};
+} kInstanceColors[] = {{"baseColor", &M::baseColor, 4}, {"emissive", &M::emissive, 3}, {"shadeColor", &M::shadeColor, 3}, {"outlineColor", &M::outlineColor, 3},
+                       {"matcapColor", &M::matcapColor, 3}, {"parametricRimColor", &M::parametricRimColor, 3}, {"hairHighlightColor", &M::hairHighlightColor, 3}};
 constexpr struct {
     const char* key;
     std::optional<bool> M::*value;
@@ -475,6 +489,9 @@ void applyMaterialInstance(const MaterialInstance& instance, MaterialData& mater
     if (instance.emissive) std::copy_n(instance.emissive->value, 3, material.emissive);
     if (instance.shadeColor) std::copy_n(instance.shadeColor->value, 3, material.shadeColor);
     if (instance.outlineColor) std::copy_n(instance.outlineColor->value, 3, material.outlineColor);
+    if (instance.matcapColor) std::copy_n(instance.matcapColor->value, 3, material.matcapColor);
+    if (instance.parametricRimColor) std::copy_n(instance.parametricRimColor->value, 3, material.parametricRimColor);
+    if (instance.hairHighlightColor) std::copy_n(instance.hairHighlightColor->value, 3, material.hairHighlightColor);
     for (const auto& l : kInstanceNumbers)
         if (instance.*l.value) material.*l.target = *(instance.*l.value);
     const auto feature = [&](bool on, u32 bit) { material.features = on ? material.features | bit : material.features & ~bit; };
@@ -828,12 +845,12 @@ bool ModelCache::finish(const std::string& path, Prepared& in, Model& out) {
     model.clips = std::move(cooked.clips);
     model.animations = std::move(cooked.animations);
     model.importScale = cooked.scale;
+    model.vrm = std::move(cooked.vrm); // takeAnimations asks which way it looked
     takeAnimations(model);
     model.materials = static_cast<u32>(cooked.materials.size());
     model.morphs = std::move(cooked.morphs);
     model.cloth = std::move(cooked.cloth);
     model.movedVertices = cooked.movedVertices;
-    model.vrm = std::move(cooked.vrm);
     model.springs = std::move(cooked.springs);
 
     // Textures → materials → vertex material indices into the renderer tables
@@ -848,9 +865,9 @@ bool ModelCache::finish(const std::string& path, Prepared& in, Model& out) {
     if (m_gpu)
         for (size_t i = 0; i < cooked.materials.size(); ++i) {
             MaterialData md = cooked.materials[i];
-            for (u32* t : {&md.baseColorTexture, &md.normalTexture, &md.metallicRoughnessTexture, &md.emissiveTexture, &md.occlusionTexture,
-                           &md.shadeMultiplyTexture, &md.shadingShiftTexture, &md.shadingRampTexture, &md.outlineWidthMultiplyTexture})
-                *t = *t < textureIds.size() ? textureIds[*t] : kNoTexture;
+            const auto uploaded = [&](u32& t) { t = t < textureIds.size() ? textureIds[t] : kNoTexture; };
+            for (u32* t : {&md.baseColorTexture, &md.normalTexture, &md.metallicRoughnessTexture, &md.emissiveTexture, &md.occlusionTexture}) uploaded(*t);
+            for (const MaterialPicture& p : kMaterialPictures) uploaded(md.*p.texture);
             remap[i] = static_cast<u16>(m_gpu->createMaterial(md));
             if (i < cooked.notes.size() && !cooked.notes[i].surface.empty()) m_gpu->setMaterialSurface(remap[i], cooked.notes[i].surface, cooked.notes[i].surfaceValues);
         }
@@ -869,6 +886,7 @@ bool ModelCache::finish(const std::string& path, Prepared& in, Model& out) {
         info.gpuIndex = remap[i];
         for (int s = 0; s < 4; ++s) info.gpuTextures[s] = slots[s] < textureIds.size() ? textureIds[slots[s]] : kNoTexture;
         info.gpuOcclusionTexture = info.data.occlusionTexture < textureIds.size() ? textureIds[info.data.occlusionTexture] : kNoTexture;
+        static_assert(std::size(kMaterialPictures) == std::size(MaterialInfo{}.gpuToonTextures));
         for (size_t t = 0; t < std::size(kMaterialPictures); ++t)
             if (const u32 texture = info.data.*kMaterialPictures[t].texture; texture < textureIds.size()) info.gpuToonTextures[t] = textureIds[texture];
         if (i < cooked.notes.size()) {

@@ -488,16 +488,48 @@ std::unordered_set<const cgltf_node*> drawnNodes(const cgltf_data& data) {
     return out;
 }
 
+// Nodes that constraints follow come along with the joints (or nodes above them) that follow them
+void addFollowed(const cgltf_data& data, const std::vector<JointConstraint>& constraints, std::vector<const cgltf_node*>& wanted) {
+    if (constraints.empty() || wanted.empty()) return;
+    std::unordered_set<const cgltf_node*> in;
+    const auto add = [&](const cgltf_node* n) {
+        while (n && in.insert(n).second) n = n->parent;
+    };
+    for (const cgltf_node* n : wanted) add(n);
+    for (bool any = true; any;) {
+        any = false;
+        for (const JointConstraint& c : constraints) {
+            if (c.source >= data.nodes_count || !in.count(&data.nodes[c.joint]) || in.count(&data.nodes[c.source])) continue;
+            wanted.push_back(&data.nodes[c.source]);
+            add(wanted.back());
+            any = true;
+        }
+    }
+}
+
+// The file's constraints, nodes to joints
+void addConstraints(const cgltf_data& data, const SkinState& state, const std::vector<JointConstraint>& from, Skeleton& skeleton) {
+    const auto jointAt = [&](u32 node) { return node < data.nodes_count ? static_cast<u32>(std::find(state.nodes.begin(), state.nodes.end(), &data.nodes[node]) - state.nodes.begin()) : ~0u; };
+    for (JointConstraint c : from) {
+        c.joint = jointAt(c.joint);
+        if (c.joint >= state.nodes.size()) continue; // moves nothing that is drawn
+        c.source = jointAt(c.source);
+        skeleton.constraints.push_back(c);
+    }
+}
+
 // All skins of the file → one Skeleton. Skins that bind a joint another way than the one before them: a mesh bound elsewhere as a whole is moved
 // there (Bind::mesh), anything else gets a joint of its own that follows the real one. false if there are too many joints
-bool readSkins(const std::string& path, const cgltf_data& data, SkinState& state, Skeleton& out, std::string& why) {
+bool readSkins(const std::string& path, const cgltf_data& data, const std::vector<JointConstraint>& constraints, SkinState& state, Skeleton& out, std::string& why) {
     std::vector<const cgltf_node*> wanted;
     for (cgltf_size s = 0; s < data.skins_count; ++s) wanted.insert(wanted.end(), data.skins[s].joints, data.skins[s].joints + data.skins[s].joints_count);
     if (wanted.empty()) return false;
+    addFollowed(data, constraints, wanted);
     buildSkeleton(wanted, state.nodes, out);
     if (const size_t all = out.joints.size(); all > kMaxJoints) { // leave out what moves no vertex (hair tips, twist helpers of an exporter)
         const std::unordered_set<const cgltf_node*> drawn = drawnNodes(data);
         std::erase_if(wanted, [&](const cgltf_node* n) { return !drawn.count(n); });
+        addFollowed(data, constraints, wanted);
         buildSkeleton(wanted, state.nodes, out);
         if (wanted.empty() || out.joints.size() > kMaxJoints) {
             why = std::to_string(all) + " joints, " + std::to_string(out.joints.size()) + " of them move vertices (max " + std::to_string(kMaxJoints) + ")";
@@ -930,6 +962,7 @@ void turnAround(MeshData& mesh, std::vector<MorphTarget>& morphs, Skeleton& skel
         for (MorphDelta& d : t.deltas) turn(d.position), turn(d.normal);
     for (Skeleton::Joint& j : skeleton.joints) j.rest = AnimationClip::turned(j.rest), turnMatrix(j.inverseBind);
     turnMatrix(skeleton.root);
+    for (JointConstraint& c : skeleton.constraints) turn(c.axis);
     for (AnimationClip& c : clips)
         for (JointPose& p : c.poses) p = AnimationClip::turned(p);
     turn(vrm.lookAt.offset);
@@ -1035,8 +1068,10 @@ bool importModel(const std::string& path, CookedModel& model, TextureCompressor 
     if (!morphs.collect(*data)) MEALKIT_WARN("Model %s: more than %u morph targets, the rest is ignored", path.c_str(), kMaxMorphTargets);
     if (data->skins_count) {
         std::string why;
-        if (readSkins(path, *data, skinState, model.skeleton, why)) {
+        if (readSkins(path, *data, vrm.constraints, skinState, model.skeleton, why)) {
             model.bones = static_cast<u32>(model.skeleton.joints.size());
+            addConstraints(*data, skinState, vrm.constraints, model.skeleton);
+            if (const u32 left = linkConstraints(model.skeleton)) MEALKIT_WARN("Model %s: %u joint constraint(s) can't work (left out)", path.c_str(), left);
             for (cgltf_size a = 0; a < data->animations_count; ++a)
                 model.clips.push_back(bakeClip(data->animations[a], skinState, model.skeleton, morphs.list, a));
         } else if (!why.empty()) {
@@ -1160,6 +1195,8 @@ bool importModel(const std::string& path, CookedModel& model, TextureCompressor 
                     md.shadeMultiplyTexture = model.notes[materialIndex].mtoon.shadeTexture = picture(toon->shade, TextureUsage::Color);
                     md.shadingShiftTexture = picture(toon->shift, TextureUsage::Linear);
                     md.shadingShiftTextureScale = toon->shiftScale;
+                    md.matcapTexture = picture(toon->matcap, TextureUsage::Color);
+                    md.rimMultiplyTexture = picture(toon->rim, TextureUsage::Color);
                     if (md.features & kMaterialOutline) md.outlineWidthMultiplyTexture = picture(toon->outlineWidth, TextureUsage::Linear);
                     ignored.insert(ignored.end(), toon->ignored.begin(), toon->ignored.end());
                 } else if (m->unlit) {

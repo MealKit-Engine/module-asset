@@ -89,7 +89,7 @@ inline constexpr u32 kMaterialWater = 1024u;
 inline constexpr u32 kMaterialCloth = 2048u;
 // Unlit (glTF KHR_materials_unlit): the base color as it is, whatever light there is
 inline constexpr u32 kMaterialUnlit = 4096u;
-// Toon look of its own, VRM's MToon shading, under the Pbr and Toon lighting models alike (the toon* fields below): no highlight, no reflections; rim, emissive
+// Toon look of its own, VRM's MToon shading, under the Pbr and Toon lighting models alike (the fields below): no highlight and no reflections but its own (matcap, rim, hair highlight); kMaterialRim, emissive
 // and glow work as elsewhere. Extras "mealkit_toon" = shadingToony, "mealkit_shadeColor", "mealkit_shadingShift", "mealkit_receiveShadow", "mealkit_giEqualization"
 inline constexpr u32 kMaterialToon = 32768u;
 // MaterialData::outlineWidthMode
@@ -126,7 +126,7 @@ struct MaterialData {
     f32 glowFlicker = 0.0f; // 0 = smooth sine pulse, 1 = random flicker
     f32 subsurfaceWrap = 0.5f;                    // kMaterialSubsurface: how far past the terminator the light wraps (0..1)
     f32 subsurfaceTint[3] = {1.0f, 0.35f, 0.25f}; // linear color of the wrapped light
-    // kMaterialToon only. Names and values as in VRMC_materials_mtoon 1.0 (without "Factor"), except the last two. The lit color is baseColor
+    // kMaterialToon only. Names and values as in VRMC_materials_mtoon 1.0 (without "Factor"), but for receiveShadow and the ramp. The lit color is baseColor
     f32 shadeColor[3] = {0, 0, 0};           // linear color of the side away from the light and of shadows
     u32 shadeMultiplyTexture = kNoTexture;   // sRGB, multiplied with shadeColor
     f32 shadingShift = 0.0f;                 // -1..1: moves the edge of the shade; above 0 more of the surface is lit
@@ -136,6 +136,27 @@ struct MaterialData {
     f32 giEqualization = 0.9f;               // 0..1: how far the ambient light is the same from every side
     f32 receiveShadow = 1.0f;                // 0..1: how much shadow maps darken it
     u32 shadingRampTexture = kNoTexture;     // sRGB, first row: left (shade) to right (lit), the share of the lit color per channel
+    // Added light of kMaterialToon, off while it is black or has no picture. Matcap and rim are MToon's too ("rim" above is the one without kMaterialToon's rules)
+    u32 matcapTexture = kNoTexture;              // sRGB, a picture of a ball: the middle faces the camera, the top is up
+    f32 matcapColor[3] = {1, 1, 1};              // linear, multiplied with the matcap
+    f32 parametricRimColor[3] = {0, 0, 0};       // linear color of the light on the edges
+    f32 parametricRimFresnelPower = 5.0f;        // higher: a narrower rim
+    f32 parametricRimLift = 0.0f;                // added before the power: above 0 it reaches further in
+    u32 rimMultiplyTexture = kNoTexture;         // sRGB, multiplied with matcap and rim: black = none there
+    f32 rimLightingMix = 1.0f;                   // 0..1: 0 = matcap and rim shine by themselves, 1 = they are as bright as the light that falls here
+    // The band of light around the hair ("angel ring"), around the up axis of the head (the model's up, turned with the joints)
+    f32 hairHighlightColor[3] = {0, 0, 0};       // linear
+    f32 hairHighlightPosition = 0.35f;           // -1..1: its height, 0 = where the hair stands upright, 1 = the top. It follows the camera halfway up and down
+    f32 hairHighlightWidth = 0.1f;               // in the same measure
+    f32 hairHighlightSoftness = 0.3f;            // 0..1: 0 = hard edges
+    u32 hairHighlightTexture = kNoTexture;       // sRGB, multiplied with the color: black = none there
+    u32 hairHighlightShiftTexture = kNoTexture;  // R (linear), times the scale, moves the band up strand by strand
+    f32 hairHighlightShiftTextureScale = 0.2f;
+    // Face shadow map: R (linear) says for each spot how far the sun may turn away from the face's front until the spot goes dark: 0 = always dark, 0.5 = a quarter
+    // turn, 1 = always lit. Painted for a sun on the right of the picture, mirrored around faceShadowCenter for one on the left. It replaces the normals for the sun;
+    // shadingShift, shadingToony, the ramp and received shadows still count. The model looks along +z at rest, and the face turns with its joints
+    u32 faceShadowTexture = kNoTexture;
+    f32 faceShadowCenter = 0.5f; // where the middle of the face is across that picture (0..1): what it is mirrored around
     // Read only with physically based shading (project setting physicalShading; not terrain or water)
     u32 occlusionTexture = kNoTexture; // R = ambient occlusion (glTF occlusionTexture, often the metallicRoughness one)
     f32 occlusionStrength = 1.0f;
