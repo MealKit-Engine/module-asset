@@ -616,6 +616,365 @@ TEST_CASE(asset, cloth) {
     TEST_CHECK(problems.size() == 1 && model.cloth[0].particles[3].reach == 0.0f && model.cloth[0].particles[40].reach > 0.0f);
 }
 
+#if MEALKIT_ASSET_IMPORT
+// A glTF file written by a test: nodes, skins, meshes of one triangle per joint, and clips
+struct GltfFile {
+    struct Node {
+        std::string name;
+        i32 parent = -1;
+        Vec3 translation, scale{1, 1, 1};
+        Quat rotation;
+        i32 mesh = -1, skin = -1;
+    };
+    struct Skin {
+        std::vector<u32> joints;
+        std::vector<Mat4> inverseBind;
+    };
+    struct Channel {
+        u32 node;
+        bool rotation;
+        std::vector<f32> values; // per key, one key a second
+    };
+    std::vector<Node> nodes;
+    std::vector<Skin> skins;
+    std::vector<std::vector<u32>> meshes; // per mesh the joint (index in its skin) of each triangle; empty skin: no weights
+    std::vector<Vec3> corners;            // of every mesh in order, three per triangle, as in the file
+    std::vector<std::pair<std::string, std::vector<Channel>>> clips;
+
+    Mat4 world(u32 node, const std::vector<asset::JointPose>* pose = nullptr) const {
+        Mat4 out = Mat4::identity();
+        for (i32 n = static_cast<i32>(node); n >= 0; n = nodes[static_cast<size_t>(n)].parent) {
+            const Node& at = nodes[static_cast<size_t>(n)];
+            out = out * asset::composeTrs(pose ? (*pose)[static_cast<size_t>(n)] : asset::JointPose{at.translation, at.rotation, at.scale});
+        }
+        return out;
+    }
+    // Corner i of a mesh bound where the nodes stand now: uv.x says which one it is after the import has reordered them
+    u32 addMesh(const std::vector<u32>& joints, const Skin* skin, const std::vector<Vec3>& places) {
+        meshes.push_back(joints);
+        for (size_t t = 0; t < (skin ? joints.size() : 1); ++t)
+            for (Vec3 off : {Vec3{0, 0, 0}, Vec3{0.1f, 0, 0}, Vec3{0, 0.1f, 0}}) corners.push_back(places[t] + off);
+        return static_cast<u32>(meshes.size() - 1);
+    }
+    bool write(const std::string& file) const {
+        std::string bin, views, accessors, json;
+        u32 accessorCount = 0;
+        const auto accessor = [&](const void* data, size_t bytes, size_t count, const char* type, int component) {
+            const std::string at = std::to_string(bin.size());
+            bin.append(static_cast<const char*>(data), bytes);
+            while (bin.size() % 4) bin.push_back('\0');
+            views += (accessorCount ? "," : "") + std::string("{\"buffer\":0,\"byteOffset\":") + at + ",\"byteLength\":" + std::to_string(bytes) + "}";
+            accessors += (accessorCount ? "," : "") + std::string("{\"bufferView\":") + std::to_string(accessorCount) + ",\"componentType\":" + std::to_string(component) +
+                         ",\"count\":" + std::to_string(count) + ",\"type\":\"" + type + "\"" + (type[0] == 'V' && type[3] == '3' ? ",\"min\":[-999,-999,-999],\"max\":[999,999,999]" : "") + "}";
+            return std::to_string(accessorCount++);
+        };
+        const auto floats = [&](const std::vector<f32>& v, size_t width, const char* type) { return accessor(v.data(), v.size() * 4, v.size() / width, type, 5126); };
+        const auto list = [](const Vec3& v) { return "[" + std::to_string(v.x) + "," + std::to_string(v.y) + "," + std::to_string(v.z) + "]"; };
+        json = "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[";
+        bool first = true;
+        for (size_t n = 0; n < nodes.size(); ++n)
+            if (nodes[n].parent < 0) json += (std::exchange(first, false) ? "" : ",") + std::to_string(n);
+        json += "]}],\"nodes\":[";
+        for (size_t n = 0; n < nodes.size(); ++n) {
+            const Node& at = nodes[n];
+            char turn[128];
+            std::snprintf(turn, sizeof(turn), "[%.9g,%.9g,%.9g,%.9g]", at.rotation.x, at.rotation.y, at.rotation.z, at.rotation.w);
+            json += (n ? "," : "") + std::string("{\"name\":\"") + at.name + "\",\"translation\":" + list(at.translation) + ",\"scale\":" + list(at.scale) + ",\"rotation\":" + turn;
+            if (at.mesh >= 0) json += ",\"mesh\":" + std::to_string(at.mesh);
+            if (at.skin >= 0) json += ",\"skin\":" + std::to_string(at.skin);
+            std::string children;
+            for (size_t c = 0; c < nodes.size(); ++c)
+                if (nodes[c].parent == static_cast<i32>(n)) children += (children.empty() ? "" : ",") + std::to_string(c);
+            json += children.empty() ? "}" : ",\"children\":[" + children + "]}";
+        }
+        json += "]";
+        u32 corner = 0;
+        for (size_t m = 0; m < meshes.size(); ++m) {
+            const bool skinned = !meshes[m].empty();
+            std::vector<f32> positions, uvs, weights;
+            std::vector<u16> joints;
+            for (size_t i = 0; i < std::max<size_t>(meshes[m].size(), 1) * 3; ++i, ++corner) {
+                positions.insert(positions.end(), {corners[corner].x, corners[corner].y, corners[corner].z});
+                uvs.insert(uvs.end(), {static_cast<f32>(corner), 0.0f});
+                if (!skinned) continue;
+                joints.insert(joints.end(), {static_cast<u16>(meshes[m][i / 3]), 0, 0, 0});
+                weights.insert(weights.end(), {1.0f, 0.0f, 0.0f, 0.0f});
+            }
+            json += (m ? "," : ",\"meshes\":[") + std::string("{\"primitives\":[{\"attributes\":{\"POSITION\":") + floats(positions, 3, "VEC3") + ",\"TEXCOORD_0\":" + floats(uvs, 2, "VEC2");
+            if (skinned) json += ",\"JOINTS_0\":" + accessor(joints.data(), joints.size() * 2, joints.size() / 4, "VEC4", 5123) + ",\"WEIGHTS_0\":" + floats(weights, 4, "VEC4");
+            json += "}}]}";
+        }
+        if (!meshes.empty()) json += "]";
+        for (size_t s = 0; s < skins.size(); ++s) {
+            std::string joints;
+            for (u32 j : skins[s].joints) joints += (joints.empty() ? "" : ",") + std::to_string(j);
+            std::vector<f32> binds;
+            for (const Mat4& b : skins[s].inverseBind) binds.insert(binds.end(), &b.m[0][0], &b.m[0][0] + 16);
+            json += (s ? "," : ",\"skins\":[") + std::string("{\"joints\":[") + joints + "],\"inverseBindMatrices\":" + floats(binds, 16, "MAT4") + "}";
+        }
+        if (!skins.empty()) json += "]";
+        for (size_t c = 0; c < clips.size(); ++c) {
+            std::string samplers, channels;
+            for (size_t k = 0; k < clips[c].second.size(); ++k) {
+                const Channel& ch = clips[c].second[k];
+                const size_t width = ch.rotation ? 4 : 3;
+                std::vector<f32> times;
+                for (size_t i = 0; i < ch.values.size() / width; ++i) times.push_back(static_cast<f32>(i));
+                const std::string input = floats(times, 1, "SCALAR"), output = floats(ch.values, width, ch.rotation ? "VEC4" : "VEC3");
+                samplers += (k ? "," : "") + std::string("{\"input\":") + input + ",\"output\":" + output + "}";
+                channels += (k ? "," : "") + std::string("{\"sampler\":") + std::to_string(k) + ",\"target\":{\"node\":" + std::to_string(ch.node) + ",\"path\":\"" + (ch.rotation ? "rotation" : "translation") + "\"}}";
+            }
+            json += (c ? "," : ",\"animations\":[") + std::string("{\"name\":\"") + clips[c].first + "\",\"samplers\":[" + samplers + "],\"channels\":[" + channels + "]}";
+        }
+        if (!clips.empty()) json += "]";
+        const std::string leaf = file.substr(file.find_last_of('/') + 1) + ".bin";
+        json += ",\"buffers\":[{\"uri\":\"" + leaf + "\",\"byteLength\":" + std::to_string(bin.size()) + "}],\"bufferViews\":[" + views + "],\"accessors\":[" + accessors + "]}";
+        return writeTextFile(file, json) && writeTextFile(file + ".bin", bin);
+    }
+};
+
+Mat4 inverseOfMove(const Mat4& m) { // a rotation and a translation, no scale
+    Mat4 out = Mat4::identity();
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c) out.m[r][c] = m.m[c][r];
+    for (int c = 0; c < 3; ++c) out.m[3][c] = -(m.m[3][0] * out.m[0][c] + m.m[3][1] * out.m[1][c] + m.m[3][2] * out.m[2][c]);
+    return out;
+}
+
+// A character like the ones VRoid Studio makes: a body of 20 joints, `hair` joints in strands from the head with a skin of their own, and boots
+// whose skin has other bind matrices for the body's joints (`boots` moves the mesh in its bind space; lopsided: differently per joint)
+GltfFile character(u32 hair, Vec3 boots, bool lopsided, f32 height = 1.0f) {
+    GltfFile f;
+    f.nodes.push_back({"Armature", -1, {0.5f, 0, 0}, {1, 1, 1}, {}, -1, -1});
+    f.nodes.push_back({"hips", 0, {0, 1.0f * height, 0}, {1, 1, 1}, {}, -1, -1});
+    for (u32 i = 1; i < 20; ++i) f.nodes.push_back({"body" + std::to_string(i), i < 15 ? static_cast<i32>(i) : 1, {0.02f, 0.05f * height, 0.01f}, {1, 1, 1}, quatFromAxisAngle({0, 0, 1}, 0.05f), -1, -1});
+    const u32 head = 15; // body14
+    f.nodes.push_back({"hairRoot", static_cast<i32>(head), {0, 0.1f, 0}, {1, 1, 1}, quatFromAxisAngle({1, 0, 0}, 0.3f), -1, -1}); // on no skin
+    const u32 hairRoot = static_cast<u32>(f.nodes.size()) - 1;
+    for (u32 i = 0; i < hair; ++i) f.nodes.push_back({"hair" + std::to_string(i), static_cast<i32>(i % 5 ? f.nodes.size() - 1 : hairRoot), {0.01f, -0.03f, 0.02f}, {1, 1, 1}, {}, -1, -1});
+    const auto add = [&](const std::vector<u32>& joints, Vec3 moved, bool each) { // joints: nodes
+        GltfFile::Skin skin;
+        skin.joints = joints;
+        std::vector<Vec3> places;
+        std::vector<u32> triangles;
+        for (u32 i = 0; i < joints.size(); ++i) {
+            const Vec3 by = each && i % 2 ? moved * 2.0f : moved;
+            const Mat4 w = f.world(joints[i]);
+            Mat4 back = Mat4::identity(); // from the mesh's own space to where it stands
+            back.m[3][0] = -by.x, back.m[3][1] = -by.y, back.m[3][2] = -by.z;
+            skin.inverseBind.push_back(back * inverseOfMove(w));
+            places.push_back(Vec3{w.m[3][0], w.m[3][1], w.m[3][2]} + by);
+            triangles.push_back(i);
+        }
+        const u32 mesh = f.addMesh(triangles, &skin, places);
+        f.skins.push_back(std::move(skin));
+        f.nodes.push_back({"mesh" + std::to_string(mesh), -1, {3, 2, 1}, {1, 1, 1}, {}, static_cast<i32>(mesh), static_cast<i32>(f.skins.size()) - 1}); // its place doesn't count
+    };
+    std::vector<u32> body, strands{head};
+    for (u32 i = 1; i <= 20; ++i) body.push_back(i);
+    for (u32 i = 0; i < hair; ++i) strands.push_back(hairRoot + hair - i); // children first: the import sorts them
+    add(body, {}, false);
+    add(strands, {}, false);
+    add({1, 17, 16}, boots, lopsided);
+    f.nodes.push_back({"hat", static_cast<i32>(head), {0, 0.2f, 0}, {1, 1, 1}, {}, static_cast<i32>(f.addMesh({}, nullptr, {Vec3{}})), -1}); // no skin: stays on the head
+    return f;
+}
+
+// Largest distance between where the imported model draws a corner and where the glTF formula puts it
+f32 worstCorner(const GltfFile& f, const asset::CookedModel& m, const std::vector<asset::JointPose>& nodePose) {
+    std::vector<asset::JointPose> pose;
+    asset::restPose(m.skeleton, pose);
+    for (size_t j = 0; j < pose.size(); ++j)
+        for (size_t n = 0; n < f.nodes.size(); ++n)
+            if (f.nodes[n].name == m.skeleton.joints[j].name) pose[j] = nodePose[n];
+    std::vector<asset::BoneMatrix> palette;
+    asset::skinPalette(m.skeleton, pose, palette);
+    std::vector<Vec3> want(f.corners.size());
+    u32 corner = 0;
+    for (size_t k = 0; k < f.meshes.size(); ++k)
+        for (size_t i = 0; i < std::max<size_t>(f.meshes[k].size(), 1) * 3; ++i, ++corner) {
+            Mat4 w;
+            for (size_t n = 0; n < f.nodes.size(); ++n)
+                if (f.nodes[n].mesh == static_cast<i32>(k)) {
+                    if (f.nodes[n].skin < 0) w = f.world(static_cast<u32>(n), &nodePose);
+                    else {
+                        const GltfFile::Skin& skin = f.skins[static_cast<size_t>(f.nodes[n].skin)];
+                        w = skin.inverseBind[f.meshes[k][i / 3]] * f.world(skin.joints[f.meshes[k][i / 3]], &nodePose);
+                    }
+                }
+            const Vec3 p = f.corners[corner];
+            want[corner] = {p.x * w.m[0][0] + p.y * w.m[1][0] + p.z * w.m[2][0] + w.m[3][0], p.x * w.m[0][1] + p.y * w.m[1][1] + p.z * w.m[2][1] + w.m[3][1],
+                            -(p.x * w.m[0][2] + p.y * w.m[1][2] + p.z * w.m[2][2] + w.m[3][2])};
+        }
+    f32 worst = 0.0f;
+    std::vector<u8> seen(f.corners.size(), 0);
+    std::vector<u32> byUv(f.corners.size());
+    for (u32 i = 0; i < byUv.size(); ++i) byUv[i] = asset::packHalf2(static_cast<f32>(i), 0.0f);
+    for (size_t i = 0; i < m.lods[0].vertices.size(); ++i) {
+        const auto found = std::find(byUv.begin(), byUv.end(), m.lods[0].vertices[i].uv);
+        if (found == byUv.end() || m.lods[0].skin.size() != m.lods[0].vertices.size()) return 1e9f;
+        const size_t at = static_cast<size_t>(found - byUv.begin());
+        seen[at] = 1;
+        const u32 joint = m.lods[0].skin[i].joints & 0xFFu;
+        if (joint >= palette.size()) return 1e9f;
+        const Vec3 p = m.lods[0].vertices[i].position;
+        const auto& r = palette[joint].rows;
+        const auto row = [&](int k) { return r[k][0] * p.x + r[k][1] * p.y + r[k][2] * p.z + r[k][3]; };
+        worst = std::max(worst, length(Vec3{row(0), row(1), row(2)} - want[at]));
+    }
+    return std::find(seen.begin(), seen.end(), u8{0}) == seen.end() ? worst : 1e9f;
+}
+
+// Characters load whole: every skin of the file, more than 64 joints, joints on no skin between them
+TEST_CASE(asset, several_skins) {
+    const std::string dir = executableDirectory() + "/test_skins";
+    TEST_CHECK(createDirectories(dir));
+    struct Case {
+        const char* name;
+        u32 hair;
+        Vec3 boots;
+        bool lopsided;
+        size_t joints;
+    };
+    // 1 more for hairRoot; boots bound elsewhere as a whole take no joint of their own, boots bound differently per joint take one for the odd one out
+    for (const Case& c : {Case{"small", 10, {}, false, 31}, Case{"vroid", 160, {0.3f, 0.2f, 0.1f}, false, 181}, Case{"lopsided", 100, {0.3f, 0.2f, 0.1f}, true, 124}}) {
+        GltfFile f = character(c.hair, c.boots, c.lopsided);
+        const std::string file = dir + "/" + c.name + ".gltf";
+        TEST_CHECK(f.write(file));
+        asset::CookedModel m;
+        std::string error;
+        TEST_CHECK(asset::importModel(file, m, nullptr, error));
+        TEST_CHECK(m.skeleton.joints.size() == c.joints && m.bones == c.joints);
+        for (size_t j = 0; j < m.skeleton.joints.size(); ++j) TEST_CHECK(m.skeleton.joints[j].parent < static_cast<i32>(j));
+        std::vector<asset::JointPose> pose;
+        for (const GltfFile::Node& n : f.nodes) pose.push_back({n.translation, n.rotation, n.scale});
+        TEST_CHECK(worstCorner(f, m, pose) < 1e-4f);
+        for (size_t n = 1; n < pose.size(); ++n)
+            if (f.nodes[n].mesh < 0) pose[n].rotation = normalize(quatFromAxisAngle({0.3f, 1, static_cast<f32>(n % 3)}, 0.2f) * pose[n].rotation);
+        TEST_CHECK(worstCorner(f, m, pose) < 1e-3f);
+    }
+}
+// More joints than a model can have: the ones that move no vertex go; with too many that do, the model stands in its bind pose
+TEST_CASE(asset, too_many_joints) {
+    const std::string dir = executableDirectory() + "/test_skins";
+    TEST_CHECK(createDirectories(dir));
+    GltfFile f = character(160, {}, false);
+    const i32 tip = static_cast<i32>(f.nodes.size());
+    for (i32 i = 0; i < 100; ++i) {
+        f.nodes.push_back({"unused" + std::to_string(i), i ? tip + i - 1 : 2, {0, 0.01f, 0}, {1, 1, 1}, {}, -1, -1});
+        f.skins[0].joints.push_back(static_cast<u32>(tip + i));
+        f.skins[0].inverseBind.push_back(Mat4::identity());
+    }
+    TEST_CHECK(f.write(dir + "/unused.gltf") && character(300, {}, false).write(dir + "/toomany.gltf"));
+    asset::CookedModel m;
+    std::string error;
+    TEST_CHECK(asset::importModel(dir + "/unused.gltf", m, nullptr, error) && m.skeleton.joints.size() == 181 && m.bones == 181);
+    std::vector<asset::JointPose> pose;
+    for (const GltfFile::Node& n : f.nodes) pose.push_back({n.translation, n.rotation, n.scale});
+    TEST_CHECK(worstCorner(f, m, pose) < 1e-4f);
+    TEST_CHECK(asset::importModel(dir + "/toomany.gltf", m, nullptr, error) && !m.skeleton.valid() && m.bones == 301 && m.lods[0].skin.empty());
+}
+
+// Clips of an animation file in two characters whose hair differs: the poses are in memory once, and the sampled pose is the one the model would
+// have from a clip of its own
+TEST_CASE(asset, shared_animations) {
+    const std::string dir = executableDirectory() + "/test_shared", assets = dir + "/assets/";
+    TEST_CHECK(createDirectories(assets + "models"));
+    // The moves: the same armature without a mesh. "nod" turns the head and a hair strand of whoever it was made on, "step" moves the hips
+    const auto withClips = [](GltfFile f) {
+        const f32 s = 0.38268343f, c = 0.92387953f;
+        f.clips = {{"nod", {{15, true, {0, 0, 0, 1, s, 0, 0, c, 0, 0, 0, 1}}, {20, true, {0, 0, 0, 1, 0, s, 0, c, 0, 0, 0, 1}}}},
+                   {"step", {{1, false, {0, 1, 0, 0.1f, 1.1f, 0.5f, 0, 1, 1}}}}};
+        return f;
+    };
+    GltfFile own = withClips(character(30, {}, false)), moves = own;
+    moves.meshes.clear(), moves.skins.clear(), moves.corners.clear();
+    std::erase_if(moves.nodes, [](const GltfFile::Node& n) { return n.mesh >= 0; });
+    const std::string movesFile = assets + "models/moves of all.gltf";
+    TEST_CHECK(moves.write(movesFile) && own.write(assets + "models/own.gltf") && character(30, {}, false).write(assets + "models/a.gltf") &&
+               character(90, {}, false).write(assets + "models/b.gltf"));
+    TEST_CHECK(writeTextFile(assets + "models/a.gltf.import", "@format import 1\nanimations models/moves of all.gltf\n") &&
+               writeTextFile(assets + "models/b.gltf.import", "@format import 1\nscale 2\nanimations models/moves of all.gltf\nanimations ../x.glb\n"));
+    std::vector<std::string> problems;
+    const asset::ImportOptions options = asset::readImportOptions("@format import 1\nanimations models/moves of all.gltf\nanimations ../x.glb\nanimations\n", "x", problems);
+    TEST_CHECK(options.animations.size() == 1 && options.animations[0] == "models/moves of all.gltf" && problems.size() == 2);
+
+    // Not a model of its own, but cooked like one
+    asset::CookedModel cooked, back;
+    std::string error;
+    TEST_CHECK(asset::importModel(movesFile, cooked, nullptr, error) && cooked.lods.empty() && cooked.clips.size() == 2 && cooked.clips[0].keyed.size() == cooked.skeleton.joints.size());
+    TEST_CHECK(asset::readCookedModel(asset::writeCookedModel(cooked), back, error) && back.clips.size() == 2 && back.clips[1].keyed == cooked.clips[1].keyed);
+    asset::CookedModel a, b, reference;
+    TEST_CHECK(asset::importModel(assets + "models/a.gltf", a, nullptr, error) && asset::importModel(assets + "models/b.gltf", b, nullptr, error) &&
+               asset::importModel(assets + "models/own.gltf", reference, nullptr, error));
+    TEST_CHECK(asset::readCookedModel(asset::writeCookedModel(b), back, error) && back.animations.size() == 1 && back.scale == 2.0f);
+
+    const auto file = std::make_shared<const asset::AnimationFile>(asset::AnimationFile{cooked.skeleton, cooked.clips, cooked.scale});
+    problems.clear();
+    TEST_CHECK(asset::shareClips(file, a.skeleton, a.scale, a.clips, problems) == 2 && asset::shareClips(file, b.skeleton, b.scale, b.clips, problems) == 2 && problems.empty());
+    TEST_CHECK(a.clips[0].poses.empty() && a.clips[0].shared.get() == &file->clips[0] && b.clips[0].shared == a.clips[0].shared);
+    std::vector<asset::JointPose> got, want;
+    bool same = reference.skeleton.joints.size() == a.skeleton.joints.size() && reference.clips.size() == 2, twice = true;
+    for (u32 k = 0; same && k < 2; ++k)
+        for (u32 tick = 0; tick < 130; ++tick) { // the simulation's sampling, bit for bit
+            asset::samplePoseTick(a.skeleton, a.clips[k], tick, 60, false, got);
+            asset::samplePoseTick(reference.skeleton, reference.clips[k], tick, 60, false, want);
+            same = same && std::memcmp(got.data(), want.data(), got.size() * sizeof(asset::JointPose)) == 0;
+            asset::samplePoseTick(b.skeleton, b.clips[k], tick, 60, false, want);
+            for (const char* name : {"hips", "body14", "body3"}) { // b is twice as large
+                const i32 i = asset::findJoint(a.skeleton, name), j = asset::findJoint(b.skeleton, name);
+                twice = twice && length(got[static_cast<size_t>(i)].translation * 2.0f - want[static_cast<size_t>(j)].translation) < 1e-5f &&
+                        std::memcmp(&got[static_cast<size_t>(i)].rotation, &want[static_cast<size_t>(j)].rotation, sizeof(Quat)) == 0;
+            }
+        }
+    TEST_CHECK(same && twice);
+    const i32 hips = asset::findJoint(a.skeleton, "hips");
+    const asset::RootMotion moved = asset::bakeRootMotion(a.skeleton, a.clips[1], hips, 1.0f, 1.0f, true, 60);
+    TEST_CHECK(moved.at == asset::bakeRootMotion(reference.skeleton, reference.clips[1], hips, 1.0f, 1.0f, true, 60).at && moved.ticks() == 120 && moved.travel().z == -1000);
+    TEST_CHECK(length(asset::clipRootTravel(a.skeleton, a.clips[1], hips) - Vec3{0, 0, 1}) < 1e-5f);
+    TEST_CHECK(asset::shareClips(file, a.skeleton, a.scale, a.clips, problems) == 0 && problems.size() == 2); // the names are taken
+
+    // What doesn't fit is said
+    problems.clear();
+    std::vector<asset::AnimationClip> none;
+    asset::Skeleton other;
+    other.joints.resize(1);
+    other.joints[0].name = "wheel";
+    TEST_CHECK(asset::shareClips(file, other, 1.0f, none, problems) == 0 && problems.size() == 1);
+
+    // Through the cache: both models share, a changed file reaches both without their meshes being read again, the file itself isn't a model
+    const std::string project = projectRoot();
+    setProjectRoot(dir);
+    {
+        asset::ModelCache models;
+        const asset::Model *one = models.get("models/a.gltf"), *two = models.get("models/b.gltf");
+        TEST_CHECK(one && two && one->clips.size() == 2 && two->clips.size() == 2 && one->clips[1].shared && one->clips[1].shared == two->clips[1].shared);
+        TEST_CHECK(!models.get("models/moves of all.gltf") && models.reloadChanged().empty());
+        moves.clips[1].first = "stride";
+        TEST_CHECK(moves.write(movesFile) && writeTextFile(assets + "models/moves of all.gltf.import", "@format import 1\n")); // a new stamp even within one clock step
+        TEST_CHECK(models.reloadChanged().size() == 2 && one->clips.size() == 2 && asset::findClip(one->clips, "stride") && !asset::findClip(one->clips, "step") &&
+                   asset::findClip(one->clips, "stride")->shared == asset::findClip(two->clips, "stride")->shared);
+    }
+    // As packed: cooked files only, read on workers
+    const std::string packed = dir + "/packed";
+    TEST_CHECK(createDirectories(packed + "/assets/models"));
+    for (const char* name : {"a.gltf", "b.gltf", "moves of all.gltf"}) {
+        TEST_CHECK(asset::importModel(assets + "models/" + name, cooked, nullptr, error));
+        TEST_CHECK(writeTextFile(packed + "/assets/models/" + name + asset::kCookedModelSuffix, asset::writeCookedModel(cooked)));
+    }
+    setProjectRoot(packed);
+    {
+        asset::ModelCache models;
+        models.setStreaming(true);
+        models.view("models/a.gltf"), models.view("models/b.gltf");
+        while (models.pending()) models.pump(1000.0);
+        const asset::Model *one = models.view("models/a.gltf"), *two = models.view("models/b.gltf");
+        TEST_CHECK(one && two && one->clips.size() == 2 && two->clips.size() == 2 && one->clips[0].shared && one->clips[0].shared == two->clips[0].shared);
+    }
+    setProjectRoot(project);
+}
+#endif
+
 TEST_CASE(asset, cooked_assets) {
     // Import → cooked bytes → read back gives the same model (shipping reads only this), and the loaded model matches the source path
     asset::CookedModel cooked;

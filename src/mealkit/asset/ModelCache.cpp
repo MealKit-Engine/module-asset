@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <mutex>
 
 namespace mealkit::asset {
 
@@ -501,7 +502,61 @@ struct ModelCache::Pending {
     jobs::Task task; // invalid without workers: pump() prepares it inline
 };
 
-ModelCache::ModelCache() = default;
+// Animation files by path. Cooked ones are read on the streaming workers, so the main thread rarely waits
+struct ModelCache::AnimationFiles {
+    struct Entry {
+        std::shared_ptr<const AnimationFile> file; // nullptr: not there or nothing in it (warned)
+        unsigned long long time = 0;
+    };
+    std::mutex mutex;
+    std::unordered_map<std::string, Entry> entries;
+
+    static unsigned long long stamp(const std::string& path, std::string& file, bool& cooked) {
+        file = resolve(path);
+        cooked = file.empty();
+        if (cooked) file = resolve(path + kCookedModelSuffix);
+        return file.empty() ? 0 : cooked ? fileWriteTime(file) : fileStamp(file);
+    }
+    // sources: also read glTF files (main thread)
+    std::shared_ptr<const AnimationFile> get(const std::string& path, bool sources) {
+        const std::lock_guard lock(mutex);
+        if (const auto it = entries.find(path); it != entries.end()) return it->second.file;
+        Entry entry;
+        std::string file, bytes, error = "file not found under assets/";
+        bool cooked = false, ok = false;
+        entry.time = stamp(path, file, cooked);
+        CookedModel model;
+        if (!file.empty() && cooked) ok = readTextFile(file, bytes) && readCookedModel(bytes, model, error);
+        else if (!file.empty()) {
+            if (!sources) return nullptr; // finish() reads it
+#if MEALKIT_ASSET_IMPORT
+            ok = importModel(file, model, nullptr, error);
+#else
+            error = "source files are not read by shipping builds (cook the game again)";
+#endif
+        }
+        if (ok && model.clips.empty()) ok = false, error = "no animations";
+        if (ok) entry.file = std::make_shared<const AnimationFile>(AnimationFile{std::move(model.skeleton), std::move(model.clips), model.scale});
+        else MEALKIT_WARN("Animation file %s: %s", path.c_str(), error.c_str());
+        return entries.emplace(path, std::move(entry)).first->second.file;
+    }
+};
+
+ModelCache::ModelCache() : m_animations(std::make_unique<AnimationFiles>()) {}
+
+void ModelCache::takeAnimations(Model& model) {
+    std::erase_if(model.clips, [](const AnimationClip& c) { return c.shared != nullptr; });
+    if (!model.skinned()) {
+        if (!model.animations.empty()) MEALKIT_WARN("Model %s: animation files are for models with a skeleton (ignored)", model.path.c_str());
+        return;
+    }
+    for (const std::string& path : model.animations) {
+        std::vector<std::string> problems;
+        const u32 added = shareClips(m_animations->get(path, true), model.skeleton, model.importScale, model.clips, problems);
+        for (const std::string& p : problems) MEALKIT_WARN("Model %s, animation file %s: %s", model.path.c_str(), path.c_str(), p.c_str());
+        MEALKIT_INFO("Model %s: %u clip(s) from %s", model.path.c_str(), added, path.c_str());
+    }
+}
 
 ModelCache::~ModelCache() {
     m_pending.clear(); // a Pending's Task waits for its job
@@ -518,7 +573,7 @@ const Model* ModelCache::view(const std::string& path) {
     pending->path = path;
     Pending* raw = pending.get();
     if (jobs::workerCount() > 0) {
-        pending->task = jobs::run([raw] { prepare(raw->path, raw->data); }); // raw stays valid: ~Pending's Task waits, and nothing else touches data until it is ready
+        pending->task = jobs::run([raw, files = m_animations.get()] { prepare(raw->path, raw->data, files); }); // raw stays valid: ~Pending's Task waits, and nothing else touches data until it is ready
     }
     m_pending.push_back(std::move(pending));
     return nullptr;
@@ -536,7 +591,7 @@ u32 ModelCache::pump(f64 budgetMs) {
             }
             p.task.wait();
         } else {
-            prepare(p.path, p.data); // no workers: the read and parse happen here, and the budget below stops after this one
+            prepare(p.path, p.data, m_animations.get()); // no workers: the read and parse happen here, and the budget below stops after this one
         }
         if (m_models.find(p.path) == m_models.end()) { // get() may have loaded it in the meantime: then this result is dropped
             auto done = std::make_unique<Model>();
@@ -615,7 +670,7 @@ void ModelCache::buildVariant(const std::string& path, const std::string& materi
     const Model* base = get(path);
     if (!base) return;
     Prepared in;
-    prepare(path, in);
+    prepare(path, in, nullptr);
 #if MEALKIT_ASSET_IMPORT
     if (in.imported) in.ok = importModel(resolve(path), in.cooked, nullptr, in.error); // meshes only: no textures needed
 #endif
@@ -635,8 +690,8 @@ void ModelCache::buildVariant(const std::string& path, const std::string& materi
 }
 
 // The CPU half of a load: resolve, read and parse the cooked file, and make the physics triangles. Cooked files only here (a source model is
-// imported in finish(), which runs on the main thread). Static and touches no cache state, so a worker can run it
-void ModelCache::prepare(const std::string& path, Prepared& out) {
+// imported in finish(), which runs on the main thread). Static and touches no cache state but the locked animation files, so a worker can run it
+void ModelCache::prepare(const std::string& path, Prepared& out, AnimationFiles* animations) {
     const std::string file = resolve(path);
     const std::string cookedFile = file.empty() ? resolve(path + kCookedModelSuffix) : std::string();
     out.time = !file.empty() && cookedFile.empty() ? fileStamp(file) : cookedFile.empty() ? 0 : fileWriteTime(cookedFile);
@@ -646,6 +701,8 @@ void ModelCache::prepare(const std::string& path, Prepared& out) {
         out.ok = readTextFile(cookedFile, bytes) && readCookedModel(bytes, out.cooked, out.error);
         if (out.ok && !out.cooked.skeleton.valid() && !out.cooked.lods.empty())
             collisionTriangles(out.cooked.lods[0], out.cooked.materials, out.collision);
+        if (out.ok && animations)
+            for (const std::string& file : out.cooked.animations) animations->get(file, false);
     } else if (!file.empty()) {
 #if MEALKIT_ASSET_IMPORT
         out.ok = false; // imported by finish()
@@ -658,7 +715,7 @@ void ModelCache::prepare(const std::string& path, Prepared& out) {
 
 bool ModelCache::load(const std::string& path, Model& out) {
     Prepared prepared;
-    prepare(path, prepared);
+    prepare(path, prepared, m_animations.get());
     return finish(path, prepared, out);
 }
 
@@ -676,6 +733,7 @@ bool ModelCache::finish(const std::string& path, Prepared& in, Model& out) {
         if (ok && !cooked.skeleton.valid() && !cooked.lods.empty()) collisionTriangles(cooked.lods[0], cooked.materials, in.collision);
     }
 #endif
+    if (ok && cooked.lods.empty()) ok = false, error = "an animation file, nothing to draw: give it to a model (<model>.import, 'animations " + path + "')";
     if (!ok) {
         MEALKIT_WARN("Model %s: %s", path.c_str(), error.c_str());
         if (!out.valid) out = std::move(model); // first time, keep the failed model (on reload, keep the previous one)
@@ -691,6 +749,9 @@ bool ModelCache::finish(const std::string& path, Prepared& in, Model& out) {
     model.bones = cooked.bones;
     model.skeleton = std::move(cooked.skeleton);
     model.clips = std::move(cooked.clips);
+    model.animations = std::move(cooked.animations);
+    model.importScale = cooked.scale;
+    takeAnimations(model);
     model.materials = static_cast<u32>(cooked.materials.size());
     model.morphs = std::move(cooked.morphs);
     model.cloth = std::move(cooked.cloth);
@@ -792,7 +853,20 @@ std::vector<std::string> ModelCache::reloadChanged() {
         if (same) ++it;
         else it = m_terrains.erase(it); // reloaded on the next request (old GPU meshes remain, like models)
     }
-    std::vector<std::string> changed;
+    std::vector<std::string> changed, animations; // animations: changed animation files
+    {
+        const std::lock_guard lock(m_animations->mutex);
+        for (auto it = m_animations->entries.begin(); it != m_animations->entries.end();) {
+            std::string file;
+            bool cooked = false;
+            if (AnimationFiles::stamp(it->first, file, cooked) == it->second.time) {
+                ++it;
+                continue;
+            }
+            animations.push_back(it->first);
+            it = m_animations->entries.erase(it);
+        }
+    }
     for (auto& [path, model] : m_models) {
         std::string file = resolve(path);
         unsigned long long time = fileStamp(file);
@@ -800,7 +874,15 @@ std::vector<std::string> ModelCache::reloadChanged() {
             file = resolve(path + kCookedModelSuffix);
             time = file.empty() ? 0 : fileWriteTime(file);
         }
-        if (time == m_fileTimes[path]) continue;
+        if (time == m_fileTimes[path]) {
+            if (!model->valid || std::none_of(animations.begin(), animations.end(), [&](const std::string& a) {
+                    return std::find(model->animations.begin(), model->animations.end(), a) != model->animations.end();
+                }))
+                continue;
+            takeAnimations(*model); // the mesh stays
+            changed.push_back(path);
+            continue;
+        }
         if (load(path, *model)) changed.push_back(path);
     }
     const auto reread = [&](const std::string& path) { return std::find(changed.begin(), changed.end(), path) != changed.end(); };

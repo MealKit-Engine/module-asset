@@ -58,11 +58,12 @@ bool numbers3(std::string_view text, Vec3& out) {
 
 // Root joint translation of a clip at (unwrapped) seconds. Looping clips continue their travel every cycle
 Vec3 translationAt(const AnimationClip& clip, u32 jointCount, u32 joint, f32 seconds) {
-    if (clip.frames == 0 || clip.poses.size() < static_cast<size_t>(clip.frames) * jointCount) return {};
+    if (!clip.hasPoses(jointCount)) return {};
     const f32 frame = std::clamp(seconds * static_cast<f32>(kClipFrameRate), 0.0f, static_cast<f32>(clip.frames - 1));
     const u32 f0 = static_cast<u32>(frame);
     const u32 f1 = std::min(f0 + 1, clip.frames - 1);
-    return lerp(clip.frame(f0, jointCount)[joint].translation, clip.frame(f1, jointCount)[joint].translation, frame - static_cast<f32>(f0));
+    // Only differences of this are used, so a joint the clip doesn't move may stand anywhere
+    return lerp(clip.pose(f0, joint, jointCount, {}).translation, clip.pose(f1, joint, jointCount, {}).translation, frame - static_cast<f32>(f0));
 }
 
 Vec3 unwrappedTranslation(const AnimationClip& clip, u32 jointCount, u32 joint, f32 seconds, bool loop) {

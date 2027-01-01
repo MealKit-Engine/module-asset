@@ -83,10 +83,13 @@ struct Model {
     ModelKind kind = ModelKind::Prop;
     u32 materials = 0;
     std::vector<MaterialInfo> materialInfo; // one per glTF material, in file order
-    u32 bones = 0;       // joint count of the skin (over kMaxJoints, the skin is dropped and it becomes a static model)
-    // Skeletal animation (asset/Animation.h): with a skin, lods[0] alone is the skinned mesh (no LODs), clips are the glTF animations
+    u32 bones = 0;       // joint count of its skins together (over kMaxJoints they are dropped and it becomes a static model)
+    // Skeletal animation (asset/Animation.h): with a skin, lods[0] alone is the skinned mesh (no LODs), clips are the glTF animations, then
+    // those of its animation files (AnimationClip::shared: their poses are in memory once for all models that use them)
     Skeleton skeleton;
     std::vector<AnimationClip> clips;
+    std::vector<std::string> animations; // those files, relative to assets (<model>.import "animations")
+    f32 importScale = 1.0f;              // <model>.import "scale"
     bool skinned() const { return skeleton.valid(); }
     // Vertices that move on their own (asset/Deform.h): the first movedVertices of lods[0], which has no LODs then. render::addModel draws them
     std::vector<MorphTarget> morphs;
@@ -215,7 +218,9 @@ public:
 private:
     struct Prepared; // the CPU half of a load (read, parse, physics triangles): no renderer calls, safe on a worker
     struct Pending;
-    static void prepare(const std::string& path, Prepared& out);
+    struct AnimationFiles; // read once per file, by whichever thread needs it first
+    static void prepare(const std::string& path, Prepared& out, AnimationFiles* animations);
+    void takeAnimations(Model& model); // adds the clips of model.animations
     bool finish(const std::string& path, Prepared& in, Model& out);
     bool load(const std::string& path, Model& out);
     struct MaterialVariant {
@@ -232,6 +237,7 @@ private:
     };
     bool readInstance(const std::string& path, Instance& out);
     bool m_streaming = false;
+    std::unique_ptr<AnimationFiles> m_animations;
     std::vector<std::unique_ptr<Pending>> m_pending; // in request order
     std::unordered_map<std::string, std::unique_ptr<ScatterEntry>> m_scatters;
     std::unordered_map<std::string, std::unique_ptr<Terrain>> m_terrains; // nullptr = failed (retried when the file changes)

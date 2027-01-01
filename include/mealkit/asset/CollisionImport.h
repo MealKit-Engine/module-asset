@@ -22,6 +22,8 @@
 //   attach <name> <x y z> <rotation x y z> <joint>
 //                                   a named place on a joint where something is held or worn: meters and degrees in the joint's own frame. The joint's
 //                                   name is the rest of the line (asset/Animation.h attachPlace)
+//   animations <file>               a glTF file (path under assets, the rest of the line) whose clips this model plays too: its joints have the same
+//                                   names (asset/Animation.h shareClips). One line per file; the model's own clips and earlier files win a shared name
 // A texture file a glTF refers to can have its own "<picture>.import" with a texturesize line.
 namespace mealkit::asset {
 
@@ -54,6 +56,7 @@ struct AttachPoint {
     Quat rotation;
 };
 inline constexpr u32 kMaxAttachPoints = 64; // per model, the rest is ignored with a warning
+inline constexpr u32 kMaxAnimationFiles = 64; // the same
 
 // The import lines of a sidecar (readModelCollision reads the others)
 struct ImportOptions {
@@ -61,6 +64,7 @@ struct ImportOptions {
     bool lods = true;
     u32 textureSize = 0; // 0: as in the file
     std::vector<AttachPoint> attach;
+    std::vector<std::string> animations;
     bool isDefault() const { return scale == 1.0f && lods && textureSize == 0; }
 };
 ImportOptions readImportOptions(std::string_view text, const std::string& path, std::vector<std::string>& problems);
