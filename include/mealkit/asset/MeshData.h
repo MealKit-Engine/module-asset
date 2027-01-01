@@ -87,6 +87,14 @@ inline constexpr u32 kMaterialWater = 1024u;
 // Cloth (asset/Cloth.h): capes, flags, banners. The vertices swing on the CPU, view only. Extras "mealkit_cloth" = how far (m) a vertex painted with
 // alpha 1 may leave its animated place (alpha 0 = pinned), "mealkit_clothStiffness", "mealkit_clothDamping", "mealkit_clothWind"
 inline constexpr u32 kMaterialCloth = 2048u;
+// Unlit (glTF KHR_materials_unlit): the base color as it is, whatever light there is
+inline constexpr u32 kMaterialUnlit = 4096u;
+// Toon look of its own, VRM's MToon shading, under the Pbr and Toon lighting models alike (the toon* fields below): no highlight, no reflections; rim, emissive
+// and glow work as elsewhere. Extras "mealkit_toon" = shadingToony, "mealkit_shadeColor", "mealkit_shadingShift", "mealkit_receiveShadow", "mealkit_giEqualization"
+inline constexpr u32 kMaterialToon = 32768u;
+// MaterialData::outlineWidthMode
+inline constexpr u32 kOutlineWorld = 0u;  // outlineWidth in meters
+inline constexpr u32 kOutlineScreen = 1u; // outlineWidth as a share of the picture's height, the same at every distance
 
 struct MaterialData {
     f32 baseColor[4] = {1, 1, 1, 1}; // linear
@@ -101,8 +109,13 @@ struct MaterialData {
     u32 emissiveTexture = kNoTexture;
     // Style preset material features (kMaterial* bits and values). Colors are linear
     u32 features = 0;
-    f32 outlineWidth = 0.02f; // meters (world units, independent of instance scale)
+    f32 outlineWidth = 0.02f; // meters (world units, independent of instance scale), or a share of the picture's height (outlineWidthMode)
     f32 outlineColor[3] = {0, 0, 0};
+    u32 outlineWidthMode = kOutlineWorld;
+    u32 outlineWidthMultiplyTexture = kNoTexture; // G multiplies the width (linear): 0 = no outline there
+    f32 outlineLightingMix = 0.0f;                // kMaterialToon only: 0 = the color as is, 1 = multiplied with the surface's lit color
+    u32 outlineSmoothNormals = 0;                 // 1: the outline follows normals averaged over the vertices at one point, so hard edges and seams don't tear it open.
+                                                  // The renderer makes them with the mesh: a mesh made while this was 0 keeps its own normals
     f32 windStrength = 0.1f;  // meters (sway amplitude at vertex alpha 1 and FrameParams::windStrength 1)
     f32 rimStrength = 0.5f;
     f32 rimColor[3] = {1, 1, 1};
@@ -113,6 +126,16 @@ struct MaterialData {
     f32 glowFlicker = 0.0f; // 0 = smooth sine pulse, 1 = random flicker
     f32 subsurfaceWrap = 0.5f;                    // kMaterialSubsurface: how far past the terminator the light wraps (0..1)
     f32 subsurfaceTint[3] = {1.0f, 0.35f, 0.25f}; // linear color of the wrapped light
+    // kMaterialToon only. Names and values as in VRMC_materials_mtoon 1.0 (without "Factor"), except the last two. The lit color is baseColor
+    f32 shadeColor[3] = {0, 0, 0};           // linear color of the side away from the light and of shadows
+    u32 shadeMultiplyTexture = kNoTexture;   // sRGB, multiplied with shadeColor
+    f32 shadingShift = 0.0f;                 // -1..1: moves the edge of the shade; above 0 more of the surface is lit
+    f32 shadingToony = 0.9f;                 // 0..1: 1 = a hard edge, 0 = a gradual one
+    u32 shadingShiftTexture = kNoTexture;    // R (linear), times the scale, is added to shadingShift
+    f32 shadingShiftTextureScale = 1.0f;
+    f32 giEqualization = 0.9f;               // 0..1: how far the ambient light is the same from every side
+    f32 receiveShadow = 1.0f;                // 0..1: how much shadow maps darken it
+    u32 shadingRampTexture = kNoTexture;     // sRGB, first row: left (shade) to right (lit), the share of the lit color per channel
     // Read only with physically based shading (project setting physicalShading; not terrain or water)
     u32 occlusionTexture = kNoTexture; // R = ambient occlusion (glTF occlusionTexture, often the metallicRoughness one)
     f32 occlusionStrength = 1.0f;
@@ -157,12 +180,36 @@ inline bool isAssetRelativePath(const std::string& p) {
     return !p.empty() && p[0] != '/' && p[0] != '\\' && p.find(':') == std::string::npos && p.find("..") == std::string::npos;
 }
 
+// The values of a VRM avatar's MToon material, as VRMC_materials_mtoon 1.0 means them (0.x ones are converted). Colors are linear. Kept as the file has
+// them; what the renderer draws of them is in MaterialData (kMaterialToon, kMaterialOutline)
+enum class MtoonOutline : u32 { None, World, Screen }; // outlineWidth: meters, or a part of the screen's height
+struct MtoonData {
+    u32 used = 0; // 1: the material is MToon
+    f32 shadeColor[3] = {0, 0, 0};
+    u32 shadeTexture = kNoTexture; // multiplies shadeColor; often the base color's. Like the texture fields of the material beside it
+    // Lit from -1 + shadingToony to 1 - shadingToony of dot(normal, light) + shadingShift
+    f32 shadingShift = 0.0f, shadingToony = 0.9f;
+    f32 giEqualization = 0.9f; // 1: light from around is the same on all sides
+    f32 receiveShadow = 1.0f;  // 0.x only
+    f32 rimColor[3] = {0, 0, 0};
+    f32 rimPower = 5.0f, rimLift = 0.0f, rimLightingMix = 1.0f;
+    f32 matcapColor[3] = {1, 1, 1};
+    MtoonOutline outline = MtoonOutline::None;
+    f32 outlineWidth = 0.0f;
+    f32 outlineColor[3] = {0, 0, 0};
+    f32 outlineLightingMix = 1.0f;
+    u32 transparentWithZWrite = 0;
+    i32 renderQueueOffset = 0; // among see-through materials: higher is drawn later
+    f32 uvScroll[2] = {0, 0}, uvRotation = 0.0f; // per second: texture sizes, radians
+};
+
 struct MaterialNotes {
     std::string name;                 // glTF material name ("" = none)
     std::vector<std::string> meshes;  // glTF mesh names using it, in file order, each once
     std::vector<std::string> ignored; // what loading ignored, in English ("clearcoat is not supported (ignored)")
     std::string surface;              // extras "mealkit_surface": assets/shaders/<name>.surface.hlsl ("" = none)
     std::vector<SurfaceValue> surfaceValues;
+    MtoonData mtoon;
 };
 
 // Model textures (render/TextureCache.h compresses them): what a glTF slot is used for

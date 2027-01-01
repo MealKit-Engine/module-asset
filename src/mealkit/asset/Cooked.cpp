@@ -9,7 +9,7 @@ namespace {
 constexpr u32 kModelMagic = 0x444D4B4Du;  // "MKMD"
 constexpr u32 kCameraMagic = 0x434D4B4Du; // "MKMC"
 // Bumped when a layout below or a written struct changes (sizes are checked too, so a struct change without a bump still fails safely)
-constexpr u32 kModelVersion = 9; // 9: every skin, up to 256 joints, animation files; 2: material notes, 3: surface shader name, 4: its parameter values, 5: texture paths, 6: morph targets and cloth, 7: pieces, 8: collision
+constexpr u32 kModelVersion = 10; // 10: VRM and toon materials; 9: every skin, up to 256 joints, animation files; 2: material notes, 3: surface shader name, 4: its parameter values, 5: texture paths, 6: morph targets and cloth, 7: pieces, 8: collision
 constexpr u32 kCameraVersion = 1;
 
 struct Writer {
@@ -126,6 +126,7 @@ std::string writeCookedModel(const CookedModel& m) {
             w.pod(v.value);
             w.text(v.path);
         }
+        w.pod(note.mtoon);
         for (const std::vector<std::string>* list : {&note.meshes, &note.ignored}) {
             w.pod(static_cast<u32>(list->size()));
             for (const std::string& s : *list) w.text(s);
@@ -172,6 +173,25 @@ std::string writeCookedModel(const CookedModel& m) {
         w.array(p.hullPoints);
         w.array(p.mesh.vertices);
         w.array(p.mesh.indices);
+    }
+    w.pod(m.vrm.version);
+    if (m.vrm.valid()) {
+        w.pod(static_cast<u32>(m.vrm.bones.size()));
+        for (const HumanBone& b : m.vrm.bones) {
+            w.text(b.name);
+            w.pod(b.joint);
+        }
+        w.pod(static_cast<u32>(m.vrm.expressions.size()));
+        for (const VrmExpression& e : m.vrm.expressions) {
+            w.text(e.name);
+            w.pod(e.morph);
+            for (const u8 v : {static_cast<u8>(e.kind), static_cast<u8>(e.binary), static_cast<u8>(e.blink), static_cast<u8>(e.look), static_cast<u8>(e.mouth)}) w.pod(v);
+        }
+        const VrmLookAt& l = m.vrm.lookAt;
+        w.pod(static_cast<u8>(l.present));
+        w.pod(static_cast<u8>(l.expressions));
+        w.pod(l.offset);
+        for (const VrmRange& range : {l.inner, l.outer, l.down, l.up}) w.pod(range);
     }
     w.pod(m.collision.kind);
     w.array(m.collision.primitives);
@@ -237,6 +257,7 @@ bool readCookedModel(std::string_view bytes, CookedModel& m, std::string& error)
             r.text(v.path);
             note.surfaceValues.push_back(std::move(v));
         }
+        r.pod(note.mtoon);
         for (std::vector<std::string>* list : {&note.meshes, &note.ignored}) {
             u32 count = 0;
             r.pod(count);
@@ -299,6 +320,36 @@ bool readCookedModel(std::string_view bytes, CookedModel& m, std::string& error)
         r.array(p.mesh.vertices);
         r.array(p.mesh.indices);
         m.pieces.push_back(std::move(p));
+    }
+    r.pod(m.vrm.version);
+    if (m.vrm.valid()) {
+        r.pod(n);
+        for (u32 i = 0; i < n && r.ok; ++i) {
+            HumanBone b;
+            r.text(b.name);
+            r.pod(b.joint);
+            if (b.joint < 0 || static_cast<size_t>(b.joint) >= m.skeleton.joints.size()) r.ok = false;
+            m.vrm.bones.push_back(std::move(b));
+        }
+        r.pod(n);
+        for (u32 i = 0; i < n && r.ok; ++i) {
+            VrmExpression e;
+            u8 v[5] = {};
+            r.text(e.name);
+            r.pod(e.morph);
+            r.pod(v);
+            if (v[0] > 3 || v[2] > 2 || v[3] > 2 || v[4] > 2) r.ok = false;
+            e.kind = static_cast<VrmKind>(v[0]);
+            e.binary = v[1] != 0;
+            e.blink = static_cast<VrmOverride>(v[2]), e.look = static_cast<VrmOverride>(v[3]), e.mouth = static_cast<VrmOverride>(v[4]);
+            m.vrm.expressions.push_back(std::move(e));
+        }
+        VrmLookAt& l = m.vrm.lookAt;
+        u8 flags[2] = {};
+        r.pod(flags);
+        l.present = flags[0] != 0, l.expressions = flags[1] != 0;
+        r.pod(l.offset);
+        for (VrmRange* range : {&l.inner, &l.outer, &l.down, &l.up}) r.pod(*range);
     }
     r.pod(m.collision.kind);
     r.array(m.collision.primitives);

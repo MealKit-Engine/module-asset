@@ -188,7 +188,7 @@ const AnimationClip* findClip(const std::vector<AnimationClip>& clips, const std
 }
 
 u32 shareClips(const std::shared_ptr<const AnimationFile>& file, const Skeleton& skeleton, f32 scale, std::vector<AnimationClip>& clips,
-               std::vector<std::string>& problems) {
+               std::vector<std::string>& problems, bool turned) {
     if (!file) return 0;
     const auto& theirs = file->skeleton.joints;
     const auto& ours = skeleton.joints;
@@ -214,7 +214,7 @@ u32 shareClips(const std::shared_ptr<const AnimationFile>& file, const Skeleton&
         f32 most = 0.0f, apart = 0.0f;
         for (int r = 0; r < 3; ++r)
             for (int k = 0; k < 3; ++k) {
-                const f32 a = skeleton.root.m[r][k], b = file->skeleton.root.m[r][k];
+                const f32 a = skeleton.root.m[r][k], b = file->skeleton.root.m[r][k] * (turned && !file->turned && (r + k) % 2 ? -1.0f : 1.0f);
                 most = std::max({most, std::fabs(a), std::fabs(b)});
                 apart = std::max(apart, std::fabs(a - b));
             }
@@ -238,6 +238,7 @@ u32 shareClips(const std::shared_ptr<const AnimationFile>& file, const Skeleton&
         clip.sharedJoints.assign(ours.size(), -1);
         clip.sharedCount = static_cast<u32>(theirs.size());
         clip.sharedScale = factor;
+        clip.sharedTurned = turned && !file->turned;
         bool moves = false;
         for (size_t j = 0; j < ours.size(); ++j) {
             const i32 from = joints[j];

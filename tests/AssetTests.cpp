@@ -65,6 +65,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <tuple>
 
 using namespace mealkit;
 
@@ -237,6 +238,8 @@ namespace {
 // Keeps the materials each uploaded mesh's vertices are on
 struct RecordingGpu final : asset::ModelGpu {
     std::vector<std::set<u16>> meshes;
+    std::vector<asset::MaterialData> data{{}}; // by material index
+    std::vector<std::string> pictures;
     u32 materials = 0;
     asset::MeshId createMesh(const asset::MeshData& mesh) override {
         std::set<u16> used;
@@ -245,7 +248,9 @@ struct RecordingGpu final : asset::ModelGpu {
         return static_cast<asset::MeshId>(meshes.size() - 1);
     }
     void replaceMesh(asset::MeshId, const asset::MeshData&) override {}
-    u32 createMaterial(const asset::MaterialData&) override { return ++materials; }
+    u32 createMaterial(const asset::MaterialData& m) override { return data.push_back(m), ++materials; }
+    void updateMaterial(u32 index, const asset::MaterialData& m) override { data[index] = m; }
+    u32 pictureTexture(const std::string& path, asset::TextureUsage) override { return pictures.push_back(path), static_cast<u32>(pictures.size()); }
     u32 createTexture(const asset::CompressedTexture&) override { return asset::kNoTexture; }
     asset::TextureCompressor textureCompressor() const override { return nullptr; }
     u32 createEnvironment(const std::string&, std::string&) override { return 0; }
@@ -297,6 +302,43 @@ TEST_CASE(asset, material_variant) {
     TEST_CHECK(again != only && models.withMaterial(model, paint + "#red #2") == red && gpu.meshes[red->lods[0]] == again);
 }
 
+// A material instance file's toon look and outline, and changes of it while it is in use
+TEST_CASE(asset, material_instance_toon) {
+    const std::string dir = executableDirectory() + "/test_instance";
+    const f32 corners[9] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    const std::string model = dir + "/tri.gltf", red = dir + "/red.material", picture = dir + "/shade.png";
+    TEST_CHECK(createDirectories(dir) && writeTextFile(dir + "/tri.bin", std::string(reinterpret_cast<const char*>(corners), sizeof(corners))));
+    TEST_CHECK(writeTextFile(model, R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"buffers":[{"uri":"tri.bin","byteLength":36}],
+"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+"materials":[{"name":"a","extras":{"mealkit_toon":0.25}}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}]})"));
+    const std::string head = "@format material 1\nbase " + model + "#a\n";
+    TEST_CHECK(writeTextFile(red, head + "shadeColor 0.5 0 0\nshadeMultiplyTexture textures/shade.png\n"));
+    RecordingGpu gpu;
+    asset::ModelCache models;
+    models.setGpu(&gpu);
+    const asset::Model* base = models.get(model);
+    const asset::Model* out = models.withMaterial(model, red);
+    TEST_CHECK(base && out && out != base);
+    if (!base || !out || out == base) return;
+    const u32 index = *gpu.meshes[out->lods[0]].begin();
+    TEST_CHECK((gpu.data[index].features & asset::kMaterialToon) && gpu.data[index].shadingToony == 0.25f && gpu.data[index].shadeColor[0] == 0.5f);
+    TEST_CHECK(gpu.pictures == std::vector<std::string>{"textures/shade.png"} && gpu.data[index].shadeMultiplyTexture == 1);
+    // A color changes the material in place; an outline with smoothed normals needs the meshes made again, once
+    const auto rewrite = [&](const std::string& lines) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        return writeTextFile(red, head + lines) && models.reloadChanged().size() == 1;
+    };
+    asset::MeshId mesh = out->lods[0];
+    TEST_CHECK(rewrite("shadeColor 0 1 0\nshadeMultiplyTexture none\n") && out->lods[0] == mesh && gpu.data[index].shadeColor[1] == 1.0f && gpu.data[index].shadeMultiplyTexture == asset::kNoTexture);
+    TEST_CHECK(rewrite("outlineWidthMode screenCoordinates\noutlineWidth 0.002\noutlineSmoothNormals 1\n") && out->lods[0] != mesh && out == models.withMaterial(model, red));
+    TEST_CHECK((gpu.data[index].features & asset::kMaterialOutline) && gpu.data[index].outlineWidthMode == asset::kOutlineScreen && gpu.data[index].outlineWidth == 0.002f);
+    mesh = out->lods[0];
+    TEST_CHECK(rewrite("outlineWidthMode worldCoordinates\noutlineSmoothNormals 1\n") && out->lods[0] == mesh && gpu.data[index].outlineWidthMode == asset::kOutlineWorld);
+    // Only the picture changes
+    TEST_CHECK(writeTextFile(picture, "a") && rewrite("shadeMultiplyTexture " + std::string("textures/shade.png") + "\n"));
+    TEST_CHECK(models.reloadChanged().empty());
+}
+
 TEST_CASE(asset, material_instance_text) {
     asset::MaterialInstance m;
     std::string error;
@@ -307,6 +349,21 @@ TEST_CASE(asset, material_instance_text) {
     asset::applyMaterialInstance(m, d);
     TEST_CHECK(d.baseColor[1] == 0.0f && d.roughness == 0.25f && d.metallic == 0.5f);
     TEST_CHECK(!asset::parseMaterialInstance("base a.glb#red\n", m, error) && !asset::parseMaterialInstance("@format material 1\n", m, error));
+    // Toon look and outline: every line, as MkRender writes them
+    const std::string head = "@format material 1\nbase a.glb#red\n";
+    TEST_CHECK(asset::parseMaterialInstance(head + "toon 1\noutlineSmoothNormals 1\noutlineWidthMode screenCoordinates\nshadeColor 0.6 0.3 0.4\noutlineColor 0.1 0 0.2\nshadingShift -0.1\n"
+                                            "shadingToony 0.8\nshadingShiftTextureScale 2\ngiEqualization 0.7\nreceiveShadow 0.5\noutlineWidth 0.002\noutlineLightingMix 0.25\n"
+                                            "shadeMultiplyTexture textures/shade.png\nshadingShiftTexture none\nshadingRampTexture textures/a ramp.png\noutlineWidthMultiplyTexture textures/w.png\n", m, error));
+    asset::MaterialData t;
+    asset::applyMaterialInstance(m, t);
+    TEST_CHECK(t.features == (asset::kMaterialToon | asset::kMaterialOutline) && t.outlineWidthMode == asset::kOutlineScreen && t.outlineSmoothNormals == 1 && t.shadeColor[2] == 0.4f && t.outlineColor[2] == 0.2f);
+    TEST_CHECK(t.shadingShift == -0.1f && t.shadingToony == 0.8f && t.shadingShiftTextureScale == 2.0f && t.giEqualization == 0.7f && t.receiveShadow == 0.5f && t.outlineWidth == 0.002f && t.outlineLightingMix == 0.25f);
+    TEST_CHECK(m.shadeMultiplyTexture == "textures/shade.png" && m.shadingShiftTexture == "" && m.shadingRampTexture == "textures/a ramp.png" && m.outlineWidthMultiplyTexture);
+    TEST_CHECK(asset::parseMaterialInstance(head + "toon 0\noutlineWidthMode none\n", m, error));
+    asset::applyMaterialInstance(m, t);
+    TEST_CHECK(t.features == 0 && t.shadingToony == 0.8f);
+    for (const char* bad : {"toon yes\n", "outlineWidthMode thick\n", "shadeColor 1 1\n", "shadingShift\n", "shadingRampTexture ../ramp.png\n"})
+        TEST_CHECK(!asset::parseMaterialInstance(head + bad, m, error));
 }
 
 // Import settings (<model>.import): parsing, the content hash, cooking and the bodies made from them
@@ -640,6 +697,9 @@ struct GltfFile {
     std::vector<std::vector<u32>> meshes; // per mesh the joint (index in its skin) of each triangle; empty skin: no weights
     std::vector<Vec3> corners;            // of every mesh in order, three per triangle, as in the file
     std::vector<std::pair<std::string, std::vector<Channel>>> clips;
+    std::vector<std::vector<std::vector<Vec3>>> shapes; // per mesh, if any: per shape key ("key0" ...) how far each corner goes
+    std::vector<i32> materials;                         // per mesh, if any. They then also have a second set of uvs: (corner / 2, 1)
+    std::string more;                                   // JSON after the rest: ,"materials":[...]
 
     Mat4 world(u32 node, const std::vector<asset::JointPose>* pose = nullptr) const {
         Mat4 out = Mat4::identity();
@@ -691,18 +751,29 @@ struct GltfFile {
         u32 corner = 0;
         for (size_t m = 0; m < meshes.size(); ++m) {
             const bool skinned = !meshes[m].empty();
-            std::vector<f32> positions, uvs, weights;
+            std::vector<f32> positions, uvs, uvs2, weights;
             std::vector<u16> joints;
             for (size_t i = 0; i < std::max<size_t>(meshes[m].size(), 1) * 3; ++i, ++corner) {
                 positions.insert(positions.end(), {corners[corner].x, corners[corner].y, corners[corner].z});
                 uvs.insert(uvs.end(), {static_cast<f32>(corner), 0.0f});
+                uvs2.insert(uvs2.end(), {static_cast<f32>(corner) * 0.5f, 1.0f});
                 if (!skinned) continue;
                 joints.insert(joints.end(), {static_cast<u16>(meshes[m][i / 3]), 0, 0, 0});
                 weights.insert(weights.end(), {1.0f, 0.0f, 0.0f, 0.0f});
             }
             json += (m ? "," : ",\"meshes\":[") + std::string("{\"primitives\":[{\"attributes\":{\"POSITION\":") + floats(positions, 3, "VEC3") + ",\"TEXCOORD_0\":" + floats(uvs, 2, "VEC2");
             if (skinned) json += ",\"JOINTS_0\":" + accessor(joints.data(), joints.size() * 2, joints.size() / 4, "VEC4", 5123) + ",\"WEIGHTS_0\":" + floats(weights, 4, "VEC4");
-            json += "}}]}";
+            if (!materials.empty()) json += ",\"TEXCOORD_1\":" + floats(uvs2, 2, "VEC2");
+            json += "}";
+            if (!materials.empty()) json += ",\"material\":" + std::to_string(materials[m]);
+            std::string keys, names;
+            for (size_t k = 0; m < shapes.size() && k < shapes[m].size(); ++k) {
+                std::vector<f32> moved;
+                for (const Vec3& v : shapes[m][k]) moved.insert(moved.end(), {v.x, v.y, v.z});
+                keys += (k ? "," : "") + std::string("{\"POSITION\":") + floats(moved, 3, "VEC3") + "}";
+                names += (k ? "," : "") + std::string("\"key") + std::to_string(k) + "\"";
+            }
+            json += keys.empty() ? "}]}" : ",\"targets\":[" + keys + "]}],\"extras\":{\"targetNames\":[" + names + "]}}";
         }
         if (!meshes.empty()) json += "]";
         for (size_t s = 0; s < skins.size(); ++s) {
@@ -727,6 +798,13 @@ struct GltfFile {
             json += (c ? "," : ",\"animations\":[") + std::string("{\"name\":\"") + clips[c].first + "\",\"samplers\":[" + samplers + "],\"channels\":[" + channels + "]}";
         }
         if (!clips.empty()) json += "]";
+        json += more;
+        if (file.ends_with(".vrm")) { // binary glTF
+            json += ",\"buffers\":[{\"byteLength\":" + std::to_string(bin.size()) + "}],\"bufferViews\":[" + views + "],\"accessors\":[" + accessors + "]}";
+            while (json.size() % 4) json += ' ';
+            const auto number = [](size_t v) { const u32 n = static_cast<u32>(v); return std::string(reinterpret_cast<const char*>(&n), 4); };
+            return writeTextFile(file, "glTF" + number(2) + number(28 + json.size() + bin.size()) + number(json.size()) + "JSON" + json + number(bin.size()) + std::string("BIN\0", 4) + bin);
+        }
         const std::string leaf = file.substr(file.find_last_of('/') + 1) + ".bin";
         json += ",\"buffers\":[{\"uri\":\"" + leaf + "\",\"byteLength\":" + std::to_string(bin.size()) + "}],\"bufferViews\":[" + views + "],\"accessors\":[" + accessors + "]}";
         return writeTextFile(file, json) && writeTextFile(file + ".bin", bin);
@@ -973,6 +1051,226 @@ TEST_CASE(asset, shared_animations) {
     }
     setProjectRoot(project);
 }
+
+// An avatar with a face (a corner triangle per joint, three shape keys) and a hat. VRM 1.0 files look along +z, 0.x ones along -z
+GltfFile avatar(bool one) {
+    const auto at = [&](f32 x, f32 y, f32 z) { return one ? Vec3{-x, y, -z} : Vec3{x, y, z}; };
+    const auto turned = [&](Quat q) { return one ? Quat{-q.x, q.y, -q.z, q.w} : q; };
+    GltfFile f;
+    f.nodes.push_back({"pelvis", -1, at(0, 1, 0), {1, 1, 1}, {}, -1, -1});
+    f.nodes.push_back({"neck end", 0, at(0, 0.5f, 0.1f), {1, 1, 1}, turned(quatFromAxisAngle({1, 0, 0}, 0.3f)), -1, -1});
+    f.nodes.push_back({"eye.L", 1, at(-0.03f, 0.1f, -0.1f), {1, 1, 1}, turned(quatFromAxisAngle({0, 0, 1}, 0.2f)), -1, -1});
+    f.nodes.push_back({"eye.R", 1, at(0.03f, 0.1f, -0.1f), {1, 1, 1}, {}, -1, -1});
+    GltfFile::Skin skin;
+    skin.joints = {0, 1, 2, 3};
+    std::vector<Vec3> places;
+    for (u32 j : skin.joints) {
+        skin.inverseBind.push_back(inverseOfMove(f.world(j)));
+        const Mat4 w = f.world(j);
+        places.push_back({w.m[3][0], w.m[3][1], w.m[3][2]});
+    }
+    f.addMesh({0, 1, 2, 3}, &skin, places);
+    f.addMesh({}, nullptr, {Vec3{}});
+    for (Vec3& c : f.corners) { // the triangles stand the same way in both
+        const size_t i = static_cast<size_t>(&c - f.corners.data());
+        if (one && i % 3 == 1) c.x -= 0.2f;
+    }
+    f.skins.push_back(std::move(skin));
+    f.nodes.push_back({"face", -1, {}, {1, 1, 1}, {}, 0, 0});
+    f.nodes.push_back({"hat", 1, at(0, 0.2f, 0), {1, 1, 1}, {}, 1, -1});
+    f.shapes.push_back({std::vector<Vec3>(12), std::vector<Vec3>(12), std::vector<Vec3>(12)});
+    f.shapes[0][0][3] = at(0, -0.1f, 0);                  // mouth
+    f.shapes[0][1][4] = at(0, 0, -0.2f);                  // lids
+    f.shapes[0][2][3] = f.shapes[0][2][5] = at(0.1f, 0, 0); // smile
+    f.materials = {0, 1};
+    const f32 s = one ? -0.38268343f : 0.38268343f;
+    f.clips = {{"nod", {{1, true, {0, 0, 0, 1, s, 0, 0, 0.92387953f}}, {0, false, one ? std::vector<f32>{0, 1, 0, 0, 1, 2} : std::vector<f32>{0, 1, 0, 0, 1, -2}}}}};
+    const std::string picture = R"(,"images":[{"bufferView":0,"mimeType":"image/png"}],"textures":[{"source":0},{"source":0}])";
+    if (one)
+        f.more = picture + R"(,"materials":[{"name":"skin","pbrMetallicRoughness":{"baseColorTexture":{"index":0}},"extensions":{"KHR_materials_unlit":{},
+"VRMC_materials_mtoon":{"specVersion":"1.0","shadeColorFactor":[0.5,0.25,0.125],"shadeMultiplyTexture":{"index":1},"shadingToonyFactor":0.8,"shadingShiftTexture":{"index":1,"scale":0.5},"outlineWidthMode":"worldCoordinates","outlineWidthFactor":0.002,"outlineWidthMultiplyTexture":{"index":0},"matcapTexture":{"index":0}}}},
+{"name":"cloth","emissiveFactor":[1,1,1],"normalTexture":{"index":0},"pbrMetallicRoughness":{"baseColorTexture":{"index":1,"texCoord":0,"extensions":{"KHR_texture_transform":{"texCoord":1,"offset":[0.25,0.5],"scale":[2,3]}}}},"extensions":{"KHR_materials_unlit":{}}}],
+"extensions":{"VRMC_vrm":{"specVersion":"1.0","humanoid":{"humanBones":{"hips":{"node":0},"head":{"node":1},"leftEye":{"node":2},"rightEye":{"node":3},"jaw":{"node":99}}},
+"expressions":{"preset":{"aa":{"morphTargetBinds":[{"node":4,"index":0,"weight":1}]},
+"happy":{"isBinary":true,"overrideMouth":"block","overrideBlink":"blend","morphTargetBinds":[{"node":4,"index":2,"weight":0.5},{"node":4,"index":0,"weight":1},{"node":4,"index":77,"weight":1}]},
+"blink":{"morphTargetBinds":[{"node":4,"index":1,"weight":1}]},"lookLeft":{"morphTargetBinds":[{"node":5,"index":0,"weight":1}]}}},
+"lookAt":{"type":"bone","offsetFromHeadBone":[0,0.1,0.05],"rangeMapHorizontalInner":{"inputMaxValue":90,"outputScale":8},"rangeMapHorizontalOuter":{"inputMaxValue":45,"outputScale":12},
+"rangeMapVerticalDown":{"inputMaxValue":90,"outputScale":10},"rangeMapVerticalUp":{"inputMaxValue":90,"outputScale":9}}}})";
+    else
+        f.more = picture + R"(,"materials":[{"name":"skin","pbrMetallicRoughness":{"metallicFactor":1,"baseColorTexture":{"index":0}}},{"name":"cloth","pbrMetallicRoughness":{"baseColorTexture":{"index":1}}}],
+"extensions":{"VRM":{"specVersion":"0.0","humanoid":{"humanBones":[{"bone":"hips","node":0},{"bone":"head","node":1},{"bone":"leftEye","node":2},{"bone":"rightEye","node":3}]},
+"blendShapeMaster":{"blendShapeGroups":[{"name":"A","presetName":"a","binds":[{"mesh":0,"index":0,"weight":100}]},
+{"name":"Joy","presetName":"joy","isBinary":true,"binds":[{"mesh":0,"index":2,"weight":50},{"mesh":0,"index":0,"weight":100}]},
+{"name":"BLINK","presetName":"unknown","binds":[{"mesh":0,"index":1,"weight":100}]}]},
+"firstPerson":{"firstPersonBone":1,"firstPersonBoneOffset":{"x":0,"y":0.1,"z":0.05},"lookAtTypeName":"Bone","lookAtHorizontalInner":{"xRange":90,"yRange":8},"lookAtHorizontalOuter":{"xRange":45,"yRange":12},
+"lookAtVerticalDown":{"xRange":90,"yRange":10},"lookAtVerticalUp":{"xRange":90,"yRange":9}},
+"materialProperties":[{"name":"skin","shader":"VRM/MToon","floatProperties":{"_ShadeShift":0,"_ShadeToony":0.9,"_OutlineWidthMode":1,"_OutlineWidth":0.2},"vectorProperties":{"_ShadeColor":[1,0.5,0,1],"_MainTex":[0,0,1,1]},"textureProperties":{"_MainTex":0,"_ShadeTexture":1,"_SphereAdd":0}},
+{"name":"cloth","shader":"VRM/UnlitTexture","vectorProperties":{"_MainTex":[0.25,0.5,2,3]}}]}})";
+    return f;
+}
+
+// VRM 0.x and 1.0: the same avatar in both loads the same, looking the way every model here does
+TEST_CASE(asset, vrm) {
+    const std::string dir = executableDirectory() + "/test_vrm";
+    TEST_CHECK(createDirectories(dir + "/assets"));
+    const auto picture = [](const void*, size_t, asset::TextureUsage, asset::CompressedTexture& out, std::string&) {
+        out.width = out.height = 4;
+        out.mipLevels = 1;
+        out.data.resize(16);
+        return true;
+    };
+    asset::CookedModel m[2];
+    std::string error;
+    for (const bool one : {false, true}) {
+        const std::string file = dir + (one ? "/assets/one.vrm" : "/assets/zero.vrm");
+        asset::CookedModel cooked;
+        TEST_CHECK(avatar(one).write(file) && asset::importModel(file, cooked, picture, error));
+        TEST_CHECK(asset::readCookedModel(asset::writeCookedModel(cooked), m[one], error));
+        if (m[one].lods.empty() || m[one].materials.size() != 2 || m[one].morphs.size() < 3) {
+            TEST_CHECK(false);
+            return;
+        }
+        const asset::VrmData& v = m[one].vrm;
+        TEST_CHECK(v.version == (one ? 2u : 1u) && v.bones.size() == 4 && m[one].skeleton.joints[static_cast<size_t>(asset::humanJoint(v, "head"))].name == "neck end" && asset::humanJoint(v, "jaw") == -1);
+        TEST_CHECK(v.expressions.size() == 3 && m[one].morphs[0].name == "aa" && m[one].morphs[1].name == "happy" && m[one].morphs[2].name == "blink" && v.expressions[1].binary);
+        TEST_CHECK(asset::findMorph(m[one].morphs, "key1") >= 3); // the shape keys themselves stay
+        TEST_CHECK(v.lookAt.present && !v.lookAt.expressions && v.lookAt.outer.input == 45.0f && v.lookAt.outer.output == 12.0f && v.lookAt.up.output == 9.0f && length(v.lookAt.offset - Vec3{0, 0.1f, -0.05f}) < 1e-6f);
+
+        const size_t skin = m[one].notes[0].name == "skin" ? 0 : 1, cloth = 1 - skin;
+        const asset::MtoonData& toon = m[one].notes[skin].mtoon;
+        TEST_CHECK(toon.used && toon.shadeTexture == m[one].materials[skin].baseColorTexture && m[one].textures.size() == (one ? 2u : 1u) && toon.outline == asset::MtoonOutline::World && std::abs(toon.outlineWidth - 0.002f) < 1e-6f && !m[one].notes[skin].ignored.empty());
+        TEST_CHECK(std::abs(toon.shadeColor[1] - (one ? 0.25f : 0.214041f)) < 1e-4f && std::abs(toon.shadingToony - (one ? 0.8f : 0.95f)) < 1e-4f);
+        const asset::MaterialData& drawn = m[one].materials[skin];
+        TEST_CHECK((drawn.features & asset::kMaterialToon) && (drawn.features & asset::kMaterialOutline) && drawn.shadeMultiplyTexture == toon.shadeTexture && drawn.shadeColor[1] == toon.shadeColor[1] && drawn.shadingToony == toon.shadingToony);
+        TEST_CHECK(drawn.outlineWidthMode == asset::kOutlineWorld && drawn.outlineWidth == toon.outlineWidth && drawn.outlineSmoothNormals == 1 && drawn.outlineLightingMix == (one ? 1.0f : 0.0f));
+        TEST_CHECK(one ? drawn.shadingShiftTexture == 1 && drawn.outlineWidthMultiplyTexture == 1 && drawn.shadingShiftTextureScale == 0.5f : drawn.shadingShiftTexture == asset::kNoTexture);
+        TEST_CHECK(!(m[one].materials[cloth].features & (asset::kMaterialToon | asset::kMaterialOutline)));
+        TEST_CHECK(m[one].materials[skin].metallic == 0.0f && !(m[one].materials[skin].features & asset::kMaterialUnlit)); // MToon is lit
+        TEST_CHECK((m[one].materials[cloth].features & asset::kMaterialUnlit) && m[one].materials[cloth].emissive[0] == 0.0f && m[one].materials[cloth].normalTexture == asset::kNoTexture && !m[one].notes[cloth].mtoon.used);
+    }
+    // Vertices by their uv: the corner's number; on the hat the second set, moved and scaled (0.x: the first, and v counted from below)
+    u32 found = 0;
+    const auto where = [&](bool one, u32 corner) -> const asset::Vertex& {
+        const f32 c = static_cast<f32>(corner);
+        const u32 uv = corner < 12 ? asset::packHalf2(c, 0.0f) : one ? asset::packHalf2(c * 0.5f * 2.0f + 0.25f, 3.5f) : asset::packHalf2(c * 2.0f + 0.25f, 1.0f - 0.5f - 3.0f);
+        const auto& list = m[one].lods[0].vertices;
+        const auto it = std::find_if(list.begin(), list.end(), [&](const asset::Vertex& v) { return v.uv == uv; });
+        found += it != list.end();
+        return it != list.end() ? *it : list[0];
+    };
+    bool same = true;
+    for (u32 c = 0; c < 15; ++c) same = same && length(where(false, c).position - where(true, c).position) < 1e-5f && (c >= 12 || length(where(false, c).normal - where(true, c).normal) < 1e-4f);
+    TEST_CHECK(found >= 30 && same);
+    const auto moved = [&](bool one, size_t morph, u32 corner) {
+        const u32 vertex = static_cast<u32>(&where(one, corner) - m[one].lods[0].vertices.data());
+        for (const asset::MorphDelta& d : m[one].morphs[morph].deltas)
+            if (d.vertex == vertex) return d.position;
+        return Vec3{};
+    };
+    for (const bool one : {false, true}) // "happy" is two shape keys together; glTF z is the other way here
+        TEST_CHECK(length(moved(one, 1, 3) - Vec3{0.05f, -0.1f, 0}) < 1e-5f && length(moved(one, 1, 5) - Vec3{0.05f, 0, 0}) < 1e-5f && length(moved(one, 2, 4) - Vec3{0, 0, 0.2f}) < 1e-5f);
+    // Bones: standing, and in the clip
+    TEST_CHECK(m[0].skeleton.joints.size() == m[1].skeleton.joints.size() && m[0].clips.size() == 1 && m[1].clips.size() == 1);
+    f32 worst = 0.0f;
+    for (const f32 t : {-1.0f, 0.5f, 1.0f}) {
+        std::vector<asset::JointPose> pose[2];
+        std::vector<asset::BoneMatrix> palette[2];
+        for (size_t k = 0; k < 2; ++k) {
+            if (t < 0.0f) asset::restPose(m[k].skeleton, pose[k]);
+            else asset::samplePose(m[k].skeleton, m[k].clips[0], t, false, pose[k]);
+            asset::skinPalette(m[k].skeleton, pose[k], palette[k]);
+        }
+        for (size_t j = 0; j < palette[0].size() && j < palette[1].size(); ++j)
+            for (int i = 0; i < 12; ++i) worst = std::max(worst, std::abs(palette[0][j].rows[i / 4][i % 4] - palette[1][j].rows[i / 4][i % 4]));
+    }
+    TEST_CHECK(worst < 1e-5f);
+
+    // Moves in a file of their own, made on the avatar as it stood in its file
+    {
+        GltfFile moves = avatar(true);
+        moves.meshes.clear(), moves.skins.clear(), moves.corners.clear(), moves.shapes.clear(), moves.more.clear();
+        moves.nodes.resize(4);
+        asset::CookedModel made;
+        TEST_CHECK(moves.write(dir + "/moves.gltf") && asset::importModel(dir + "/moves.gltf", made, nullptr, error));
+        const auto file = std::make_shared<const asset::AnimationFile>(asset::AnimationFile{made.skeleton, made.clips, made.scale});
+        std::vector<asset::AnimationClip> clips;
+        std::vector<std::string> problems;
+        TEST_CHECK(asset::shareClips(file, m[1].skeleton, 1.0f, clips, problems, true) == 1 && problems.empty());
+        std::vector<asset::JointPose> own, shared;
+        f32 apart = clips.empty() ? 1.0f : 0.0f;
+        for (const f32 t : {0.5f, 1.0f}) {
+            if (clips.empty()) break;
+            asset::samplePose(m[1].skeleton, m[1].clips[0], t, false, own);
+            asset::samplePose(m[1].skeleton, clips[0], t, false, shared);
+            for (size_t j = 0; j < own.size(); ++j)
+                apart = std::max({apart, length(own[j].translation - shared[j].translation), std::abs(own[j].rotation.x - shared[j].rotation.x), std::abs(own[j].rotation.z - shared[j].rotation.z)});
+        }
+        TEST_CHECK(apart < 1e-5f);
+    }
+
+    const std::string project = projectRoot();
+    setProjectRoot(dir);
+    {
+        asset::ModelCache models;
+        const asset::Model* model = models.get("one.vrm");
+        TEST_CHECK(model && model->vrm.valid());
+        if (model) {
+            std::vector<f32> w;
+            TEST_CHECK(asset::setMouth(model->morphs, w, asset::MouthShape{0.8f, 0.6f, 0, 0, 0, 0}) && w[0] == 0.6f);
+            TEST_CHECK(asset::setMorph(model->morphs, w, "blink", 1.0f) && asset::setMorph(model->morphs, w, "happy", 0.4f));
+            std::vector<f32> ruled = w;
+            asset::applyExpressionRules(model->vrm, ruled);
+            TEST_CHECK(ruled[0] == 0.6f && ruled[1] == 0.0f && ruled[2] == 1.0f); // binary: not yet
+            TEST_CHECK(asset::setMorph(model->morphs, w, "happy", 0.7f));
+            ruled = w;
+            asset::applyExpressionRules(model->vrm, ruled);
+            TEST_CHECK(ruled[0] == 0.0f && ruled[1] == 1.0f && ruled[2] == 0.0f);
+
+            // Eyes: to its left (-x) the left one goes further out than the right one comes in, whichever way the head is turned
+            std::vector<asset::JointPose> pose;
+            const size_t head = static_cast<size_t>(asset::humanJoint(model->vrm, "head"));
+            for (const bool nod : {false, true}) {
+                asset::restPose(model->skeleton, pose);
+                Quat up = model->skeleton.joints[head].rest.rotation, turn;
+                if (nod) turn = quatFromAxisAngle({0.6f, 0.8f, 0}, 0.7f), pose[head].rotation = turn * up;
+                const Vec3 eyes = asset::jointPosition(model->skeleton, pose, static_cast<i32>(head)) + rotate(pose[head].rotation, model->vrm.lookAt.offset);
+                for (const auto& [to, left, right, pitch] : {std::tuple{Vec3{0, 0, -1}, 0.0f, 0.0f, 0.0f}, std::tuple{Vec3{-1, 0, 0}, 12.0f, 8.0f, 0.0f}, std::tuple{Vec3{1, 0, 0}, -8.0f, -12.0f, 0.0f}, std::tuple{Vec3{0, 1, -1}, 0.0f, 0.0f, 4.5f}}) {
+                    TEST_CHECK(asset::lookAt(*model, eyes + rotate(turn, to) * 5.0f, pose, w));
+                    for (const bool l : {true, false}) {
+                        const size_t eye = static_cast<size_t>(asset::humanJoint(model->vrm, l ? "leftEye" : "rightEye"));
+                        const Quat rest = model->skeleton.joints[eye].rest.rotation;
+                        const Vec3 ahead = rotate(Quat{-rest.x, -rest.y, -rest.z, rest.w}, rotate(Quat{-up.x, -up.y, -up.z, up.w}, Vec3{0, 0, -1})); // in the eye's own axes
+                        const Vec3 now = rotate(up, rotate(pose[eye].rotation, ahead));
+                        const f32 degree = 3.14159265f / 180.0f;
+                        TEST_CHECK(std::abs(std::atan2(-now.x, -now.z) / degree - (l ? left : right)) < 0.01f && std::abs(std::asin(now.y) / degree - pitch) < 0.01f);
+                    }
+                }
+            }
+        }
+    }
+    setProjectRoot(project);
+
+    // Eyes that are shape keys
+    GltfFile f = avatar(true);
+    const auto swap = [&](const std::string& from, const std::string& to) { const size_t at = f.more.find(from); if (at != std::string::npos) f.more.replace(at, from.size(), to); };
+    swap("\"type\":\"bone\"", "\"type\":\"expression\"");
+    swap("\"node\":5,\"index\":0", "\"node\":4,\"index\":1");
+    swap("\"outputScale\":12", "\"outputScale\":1");
+    TEST_CHECK(f.write(dir + "/eyes.vrm") && asset::importModel(dir + "/eyes.vrm", m[0], nullptr, error) && m[0].morphs.size() >= 4 && m[0].vrm.lookAt.expressions);
+    asset::Model eyes;
+    eyes.skeleton = m[0].skeleton, eyes.morphs = m[0].morphs, eyes.vrm = m[0].vrm;
+    std::vector<asset::JointPose> pose;
+    std::vector<f32> w;
+    asset::restPose(eyes.skeleton, pose);
+    const Vec3 from = asset::jointPosition(eyes.skeleton, pose, asset::humanJoint(eyes.vrm, "head")) + rotate(pose[static_cast<size_t>(asset::humanJoint(eyes.vrm, "head"))].rotation, eyes.vrm.lookAt.offset);
+    asset::lookAt(eyes, from + Vec3{-0.41421356f, 0, -1}, pose, w); // 22.5 of 45 degrees
+    TEST_CHECK(w.size() == eyes.morphs.size() && std::abs(w[static_cast<size_t>(asset::findMorph(eyes.morphs, "lookLeft"))] - 0.5f) < 1e-3f);
+
+    // A damaged part: a plain model
+    f = avatar(false);
+    swap("\"humanBones\":[", "\"humanBones\":[nope,");
+    TEST_CHECK(f.write(dir + "/damaged.vrm") && asset::importModel(dir + "/damaged.vrm", m[0], nullptr, error) && !m[0].vrm.valid() && m[0].vrm.expressions.empty() && m[0].morphs.size() == 3);
+}
 #endif
 
 TEST_CASE(asset, cooked_assets) {
@@ -1100,6 +1398,12 @@ TEST_CASE(asset, material_extras) {
     TEST_CHECK(waterProblems.empty() && w.features == 0 && w.waterDeepColor[2] == 0.3f && w.waterSurface[3] == 0.5f); // values alone leave it off
     asset::applyMaterialExtras(R"({"mealkit_water": 0.2})", w, waterProblems);
     TEST_CHECK(waterProblems.empty() && w.features == render::kMaterialWater && w.waterWave[0] == 0.2f);
+    render::MaterialData t;
+    std::vector<std::string> toonProblems;
+    asset::applyMaterialExtras(R"({"mealkit_shadeColor": [0.5, 0.2, 0.1], "mealkit_shadingShift": -0.25, "mealkit_outlineWidthMode": 1, "mealkit_outlineSmoothNormals": 1})", t, toonProblems);
+    TEST_CHECK(toonProblems.empty() && t.features == 0 && t.shadingShift == -0.25f && t.outlineWidthMode == asset::kOutlineScreen && t.outlineSmoothNormals == 1);
+    asset::applyMaterialExtras(R"({"mealkit_toon": 1, "mealkit_outline": 0.002, "mealkit_receiveShadow": 0})", t, toonProblems);
+    TEST_CHECK(toonProblems.empty() && t.features == (render::kMaterialToon | render::kMaterialOutline) && t.shadingToony == 1.0f && t.receiveShadow == 0.0f && t.shadeColor[1] == 0.2f);
     asset::applyMaterialExtras(nullptr, d, problems); // no extras
     asset::applyMaterialExtras("not json", d, problems);
     TEST_CHECK(problems.size() == 4 && d.features == 0);

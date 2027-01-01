@@ -51,6 +51,7 @@ struct AnimationClip {
     std::vector<i16> sharedJoints; // per joint of this model: the file's joint, -1 = its own rest pose
     u32 sharedCount = 0;           // joints of the file
     f32 sharedScale = 1.0f;        // the file's lengths to the model's
+    bool sharedTurned = false;     // the file looks the other way (half a turn about y)
 
     bool hasPoses(u32 jointCount) const {
         return frames > 0 && (shared ? sharedJoints.size() == jointCount && shared->poses.size() >= static_cast<size_t>(frames) * sharedCount
@@ -63,7 +64,11 @@ struct AnimationClip {
         if (from < 0) return rest;
         JointPose p = shared->poses[static_cast<size_t>(f) * sharedCount + static_cast<size_t>(from)];
         p.translation = p.translation * sharedScale;
-        return p;
+        return sharedTurned ? turned(p) : p;
+    }
+    // The same pose of a skeleton that looks the other way, axes and all
+    static JointPose turned(const JointPose& p) {
+        return {{-p.translation.x, p.translation.y, -p.translation.z}, {-p.rotation.x, p.rotation.y, -p.rotation.z, p.rotation.w}, p.scale};
     }
     // All joints of a frame of a clip with poses of its own (not shared)
     const JointPose* frame(u32 f, u32 jointCount) const { return &poses[static_cast<size_t>(f) * jointCount]; }
@@ -74,11 +79,13 @@ struct AnimationFile {
     Skeleton skeleton;
     std::vector<AnimationClip> clips;
     f32 scale = 1.0f; // its own import scale, already in the lengths above
+    bool turned = false; // a VRM 1.0 avatar, turned by the import
 };
 // Adds the file's clips to a model's: joints go by name, ones the clip doesn't move or the file doesn't have stay at the model's rest pose, and a
-// clip whose name is taken is left out. scale: the model's import scale. Returns how many were added; problems (English): what doesn't fit
+// clip whose name is taken is left out. scale: the model's import scale. Returns how many were added; problems (English): what doesn't fit.
+// turned: the model is a VRM 1.0, which the import turned half around. Its animation files look the way it did in its own file, so their clips turn with it
 u32 shareClips(const std::shared_ptr<const AnimationFile>& file, const Skeleton& skeleton, f32 scale, std::vector<AnimationClip>& clips,
-               std::vector<std::string>& problems);
+               std::vector<std::string>& problems, bool turned = false);
 
 // Pose of the clip at a time (seconds). With loop, wraps by length; otherwise stops at the end. out has one entry per joint
 void samplePose(const Skeleton& skeleton, const AnimationClip& clip, f32 seconds, bool loop, std::vector<JointPose>& out);

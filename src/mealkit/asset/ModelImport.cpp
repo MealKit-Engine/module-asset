@@ -3,6 +3,7 @@
 #include "mealkit/asset/Cooked.h"
 #include "mealkit/asset/Deform.h"
 #include "mealkit/asset/ModelCache.h"
+#include "VrmImport.h"
 
 #if MEALKIT_ASSET_IMPORT
 
@@ -64,10 +65,47 @@ u32 encodeColor(const f32 linear[4]) {
     return channel(linear[0]) | (channel(linear[1]) << 8) | (channel(linear[2]) << 16) | (channel(linear[3]) << 24);
 }
 
+// Where a texture reads the vertices' coordinates: which set, and its place on them (KHR_texture_transform: scaled, turned, moved)
+struct TexturePlace {
+    cgltf_int set = 0;
+    f32 x[3] = {1, 0, 0}, y[3] = {0, 1, 0};
+    explicit TexturePlace(const cgltf_texture_view* view) {
+        if (!view) return;
+        set = view->texcoord;
+        if (!view->has_transform) return;
+        const cgltf_texture_transform& t = view->transform;
+        if (t.has_texcoord) set = t.texcoord;
+        const f32 c = std::cos(t.rotation), s = std::sin(t.rotation);
+        x[0] = c * t.scale[0], x[1] = -s * t.scale[1], x[2] = t.offset[0];
+        y[0] = s * t.scale[0], y[1] = c * t.scale[1], y[2] = t.offset[1];
+    }
+    bool same(const TexturePlace& o) const {
+        for (int i = 0; i < 3; ++i)
+            if (std::fabs(x[i] - o.x[i]) > 1e-5f || std::fabs(y[i] - o.y[i]) > 1e-5f) return false;
+        return set == o.set;
+    }
+};
+
+// A vertex has one pair of texture coordinates: those of the base color, or of the first texture there is without one
+const cgltf_texture_view* leadingTexture(const cgltf_material* m) {
+    if (!m) return nullptr;
+    for (const cgltf_texture_view* v : {&m->pbr_metallic_roughness.base_color_texture, &m->normal_texture, &m->emissive_texture,
+                                        &m->pbr_metallic_roughness.metallic_roughness_texture, &m->occlusion_texture})
+        if (v->texture) return v;
+    return nullptr;
+}
+
 // Material list within the model (vertex material is an index into this list while loading, changed to the renderer index after upload)
 struct Materials {
     std::vector<const cgltf_material*> list; // nullptr = primitive without material (default)
     std::vector<std::vector<std::string>> meshes; // per material: names of the glTF meshes using it (file order, each once)
+    const cgltf_data* data = nullptr;
+    const VrmSource* vrm = nullptr;
+    const VrmSource::Material* mtoon(const cgltf_material* m) const {
+        if (!m || !vrm) return nullptr;
+        const VrmSource::Material& out = vrm->materials[static_cast<size_t>(m - data->materials)];
+        return out.mtoon.used ? &out : nullptr;
+    }
     u16 index(const cgltf_material* m) {
         for (size_t i = 0; i < list.size(); ++i)
             if (list[i] == m) return static_cast<u16>(i);
@@ -119,6 +157,34 @@ u32 packWeights(const f32 w[4]) {
 // Morph targets of the whole file, one per name: a mouth, teeth and a beard that share a shape key move together
 struct Morphs {
     std::vector<MorphTarget> list; // deltas by the vertex numbers of the mesh being built
+    // A VRM's expressions come first, each what its shape keys do together. A shape key with the name of one is left out
+    struct Bind {
+        const cgltf_mesh* mesh;
+        const cgltf_node* node; // nullptr: every node with the mesh
+        u32 target;
+        f32 weight;
+    };
+    std::vector<std::vector<Bind>> expressions;
+    // Leaves out of vrm the expressions that move nothing
+    void addExpressions(const cgltf_data& data, VrmSource& vrm) {
+        std::vector<VrmExpression> kept;
+        for (size_t e = 0; e < vrm.binds.size() && list.size() < kMaxMorphTargets; ++e) {
+            std::vector<Bind> binds;
+            for (const VrmSource::Bind& b : vrm.binds[e]) {
+                const cgltf_node* node = b.node >= 0 && static_cast<cgltf_size>(b.node) < data.nodes_count ? &data.nodes[b.node] : nullptr;
+                const cgltf_mesh* mesh = node ? node->mesh : b.mesh >= 0 && static_cast<cgltf_size>(b.mesh) < data.meshes_count ? &data.meshes[b.mesh] : nullptr;
+                if (mesh && b.weight > 0.0f && std::any_of(mesh->primitives, mesh->primitives + mesh->primitives_count, [&](const cgltf_primitive& p) { return b.target < p.targets_count && moves(p.targets[b.target]); }))
+                    binds.push_back({mesh, node, b.target, b.weight});
+            }
+            if (binds.empty()) continue;
+            VrmExpression& from = vrm.data.expressions[e];
+            from.morph = static_cast<u32>(list.size());
+            list.push_back({from.name, 0.0f, {}});
+            expressions.push_back(std::move(binds));
+            kept.push_back(std::move(from));
+        }
+        vrm.data.expressions = std::move(kept);
+    }
     static std::string name(const cgltf_mesh& mesh, cgltf_size target) {
         if (target < mesh.target_names_count && mesh.target_names[target] && *mesh.target_names[target]) return mesh.target_names[target];
         return "morph" + std::to_string(target);
@@ -153,8 +219,9 @@ struct Morphs {
     }
 };
 
-void appendPrimitive(const cgltf_primitive& prim, const cgltf_mesh& owner, const f32 world[16], MeshData& out, bool& hadNormals,
+void appendPrimitive(const cgltf_primitive& prim, const cgltf_node& node, const f32 world[16], MeshData& out, bool& hadNormals,
                      Materials& materials, bool skinned, const SkinState::Bind* bind, i32 rigidJoint, Morphs& morphs) {
+    const cgltf_mesh& owner = *node.mesh;
     const char* meshName = owner.name;
     if (prim.type != cgltf_primitive_type_triangles) return;
     const cgltf_accessor* positions = nullptr;
@@ -163,16 +230,18 @@ void appendPrimitive(const cgltf_primitive& prim, const cgltf_mesh& owner, const
     const cgltf_accessor* texcoords = nullptr;
     const cgltf_accessor* jointsAttr = nullptr;
     const cgltf_accessor* weightsAttr = nullptr;
+    const TexturePlace place(leadingTexture(prim.material));
     for (cgltf_size i = 0; i < prim.attributes_count; ++i) {
         const cgltf_attribute& a = prim.attributes[i];
         if (a.type == cgltf_attribute_type_position) positions = a.data;
         else if (a.type == cgltf_attribute_type_normal) normals = a.data;
         else if (a.type == cgltf_attribute_type_color && a.index == 0) colors = a.data;
-        else if (a.type == cgltf_attribute_type_texcoord && a.index == 0) texcoords = a.data;
+        else if (a.type == cgltf_attribute_type_texcoord && a.index == place.set) texcoords = a.data;
         else if (a.type == cgltf_attribute_type_joints && a.index == 0) jointsAttr = a.data;
         else if (a.type == cgltf_attribute_type_weights && a.index == 0) weightsAttr = a.data;
     }
     if (!positions) return;
+    if (materials.mtoon(prim.material)) colors = nullptr; // MToon doesn't read them
     hadNormals = hadNormals && normals != nullptr;
     const u16 material = materials.index(prim.material); // base color is in the material table (vertex color is COLOR_0 only)
     materials.use(material, meshName);
@@ -194,7 +263,8 @@ void appendPrimitive(const cgltf_primitive& prim, const cgltf_mesh& owner, const
         const Vec3 wn = normalize(Vec3{m[0] * n[0] + m[4] * n[1] + m[8] * n[2], m[1] * n[0] + m[5] * n[1] + m[9] * n[2],
                                        m[2] * n[0] + m[6] * n[1] + m[10] * n[2]});
         // glTF is right-handed: flip z to convert to MealKit (left-handed). Texture coordinates stay as glTF (v down, same as DX12)
-        out.vertices.push_back({{wp.x, wp.y, -wp.z}, {wn.x, wn.y, -wn.z}, encodeColor(c), packHalf2(t[0], t[1]), material});
+        out.vertices.push_back({{wp.x, wp.y, -wp.z}, {wn.x, wn.y, -wn.z}, encodeColor(c),
+                                packHalf2(place.x[0] * t[0] + place.x[1] * t[1] + place.x[2], place.y[0] * t[0] + place.y[1] * t[1] + place.y[2]), material});
         if (skinned) { // skinned model: primitives without joints attach to the closest ancestor joint (rigidJoint)
             SkinWeights sw;
             sw.joints = static_cast<u32>(rigidJoint);
@@ -211,28 +281,42 @@ void appendPrimitive(const cgltf_primitive& prim, const cgltf_mesh& owner, const
             out.skin.push_back(sw);
         }
     }
-    for (cgltf_size t = 0; t < prim.targets_count; ++t) {
-        const i32 index = findMorph(morphs.list, Morphs::name(owner, t));
-        if (index < 0) continue;
+    const auto linear = [&](const f32* v) { // the node's rotation and scale, then z flipped like the vertices
+        return Vec3{m[0] * v[0] + m[4] * v[1] + m[8] * v[2], m[1] * v[0] + m[5] * v[1] + m[9] * v[2],
+                    -(m[2] * v[0] + m[6] * v[1] + m[10] * v[2])};
+    };
+    std::vector<MorphDelta> sum(prim.targets_count ? positions->count : 0);
+    const auto add = [&](cgltf_size t, f32 weight) {
         const std::vector<f32> dp = Morphs::values(prim.targets[t], cgltf_attribute_type_position);
         const std::vector<f32> dn = Morphs::values(prim.targets[t], cgltf_attribute_type_normal);
         for (cgltf_size i = 0; i < positions->count && i * 3 + 2 < dp.size(); ++i) {
-            const auto linear = [&](const f32* v) { // the node's rotation and scale, then z flipped like the vertices
-                return Vec3{m[0] * v[0] + m[4] * v[1] + m[8] * v[2], m[1] * v[0] + m[5] * v[1] + m[9] * v[2],
-                            -(m[2] * v[0] + m[6] * v[1] + m[10] * v[2])};
-            };
-            MorphDelta d;
-            d.vertex = base0 + static_cast<u32>(i);
-            d.position = linear(&dp[i * 3]);
+            sum[i].position += linear(&dp[i * 3]) * weight;
             if (i * 3 + 2 < dn.size() && normals) {
                 f32 n[3] = {};
                 cgltf_accessor_read_float(normals, i, n, 3);
-                const Vec3 before = linear(n);
-                const f32 size = length(before);
-                if (size > 1e-6f) d.normal = linear(&dn[i * 3]) / size;
+                const f32 size = length(linear(n));
+                if (size > 1e-6f) sum[i].normal += linear(&dn[i * 3]) * (1.0f / size * weight);
             }
-            if (lengthSq(d.position) > 1e-12f || lengthSq(d.normal) > 1e-8f) morphs.list[static_cast<size_t>(index)].deltas.push_back(d);
         }
+    };
+    const auto keep = [&](MorphTarget& to) {
+        for (size_t i = 0; i < sum.size(); ++i) {
+            sum[i].vertex = base0 + static_cast<u32>(i);
+            if (lengthSq(sum[i].position) > 1e-12f || lengthSq(sum[i].normal) > 1e-8f) to.deltas.push_back(sum[i]);
+            sum[i] = {};
+        }
+    };
+    for (size_t e = 0; e < morphs.expressions.size(); ++e) {
+        bool any = false;
+        for (const Morphs::Bind& b : morphs.expressions[e])
+            if (b.mesh == &owner && (!b.node || b.node == &node) && b.target < prim.targets_count) add(b.target, b.weight), any = true;
+        if (any) keep(morphs.list[e]);
+    }
+    for (cgltf_size t = 0; t < prim.targets_count; ++t) {
+        const i32 index = findMorph(morphs.list, Morphs::name(owner, t));
+        if (index < static_cast<i32>(morphs.expressions.size())) continue;
+        add(t, 1.0f);
+        keep(morphs.list[static_cast<size_t>(index)]);
     }
     const cgltf_size indexCount = prim.indices ? prim.indices->count : positions->count;
     const bool flip = det >= 0.0f; // flipped once by the z inversion, and again for a mirror transform
@@ -270,7 +354,7 @@ void visitNode(const cgltf_node* node, MeshData& out, bool& hadNormals, Material
         if (bind) std::memcpy(world, &bind->mesh.m[0][0], sizeof(world)); // glTF: the node transform of a skinned mesh isn't used (vertices are in bind space)
         const i32 rigid = skin ? skin->jointOf(node) : 0;
         for (cgltf_size i = 0; i < node->mesh->primitives_count; ++i)
-            appendPrimitive(node->mesh->primitives[i], *node->mesh, world, out, hadNormals, materials, skin != nullptr, bind, rigid, morphs);
+            appendPrimitive(node->mesh->primitives[i], *node, world, out, hadNormals, materials, skin != nullptr, bind, rigid, morphs);
     }
     for (cgltf_size i = 0; i < node->children_count; ++i) visitNode(node->children[i], out, hadNormals, materials, skin, morphs, pieces);
 }
@@ -622,11 +706,6 @@ void warnUnsupported(const std::string& path, const cgltf_material& m, std::vect
     if (m.has_iridescence) warn("iridescence");
     if (m.has_anisotropy) warn("anisotropy");
     if (m.has_specular || m.has_ior) warn("specular / IOR");
-    if (m.unlit) warn("KHR_materials_unlit");
-    const cgltf_texture_view* views[] = {&m.pbr_metallic_roughness.base_color_texture,
-                                         &m.pbr_metallic_roughness.metallic_roughness_texture, &m.normal_texture, &m.emissive_texture};
-    for (const cgltf_texture_view* v : views)
-        if (v->texture && (v->texcoord != 0 || v->has_transform)) warn("a second UV set or texture transform");
 }
 
 // Encoded bytes of a glTF image (buffer view inside the glb, or a file next to the .gltf)
@@ -834,6 +913,25 @@ void scaleLengths(f32 s, MeshData& mesh, std::vector<CookedPiece>& pieces, std::
         for (JointPose& pose : c.poses) pose.translation = pose.translation * s;
 }
 
+// Half a turn about y for a VRM 1.0, which looks the other way than every model here. Each joint's own axes turn with it, so a joint without a
+// rotation stays one, and clips too
+void turnAround(MeshData& mesh, std::vector<MorphTarget>& morphs, Skeleton& skeleton, std::vector<AnimationClip>& clips, VrmData& vrm) {
+    const auto turn = [](Vec3& v) { v = {-v.x, v.y, -v.z}; };
+    const auto turnMatrix = [](Mat4& m) {
+        for (int i = 0; i < 4; ++i)
+            for (int k = 0; k < 4; ++k)
+                if ((i + k) % 2) m.m[i][k] = -m.m[i][k];
+    };
+    for (Vertex& v : mesh.vertices) turn(v.position), turn(v.normal);
+    for (MorphTarget& t : morphs)
+        for (MorphDelta& d : t.deltas) turn(d.position), turn(d.normal);
+    for (Skeleton::Joint& j : skeleton.joints) j.rest = AnimationClip::turned(j.rest), turnMatrix(j.inverseBind);
+    turnMatrix(skeleton.root);
+    for (AnimationClip& c : clips)
+        for (JointPose& p : c.poses) p = AnimationClip::turned(p);
+    turn(vrm.lookAt.offset);
+}
+
 // Leaves out the largest mip levels until the texture fits. A block-compressed top level stays a multiple of 4
 void limitTextureSize(CompressedTexture& t, u32 limit) {
     while (limit && std::max(t.width, t.height) > limit && t.mipLevels > 1) {
@@ -918,11 +1016,17 @@ bool importModel(const std::string& path, CookedModel& model, TextureCompressor 
     MeshData mesh;
     bool hadNormals = true;
     Materials materials;
+    VrmSource vrm;
+    readVrm(*data, vrm);
+    materials.data = data;
+    materials.vrm = &vrm;
     // Every skin of the file, as one skeleton
     SkinState skinState;
     model = {};
     model.fileHash = fileHash.value;
     Morphs morphs;
+    morphs.addExpressions(*data, vrm);
+    for (const std::string& p : vrm.problems) MEALKIT_WARN("Model %s: %s", path.c_str(), p.c_str());
     if (!morphs.collect(*data)) MEALKIT_WARN("Model %s: more than %u morph targets, the rest is ignored", path.c_str(), kMaxMorphTargets);
     if (data->skins_count) {
         std::string why;
@@ -941,6 +1045,10 @@ bool importModel(const std::string& path, CookedModel& model, TextureCompressor 
             if (!clip.morphs.empty()) model.clips.push_back(std::move(clip));
         }
     const SkinState* skin = model.skeleton.valid() ? &skinState : nullptr;
+    for (const auto& [bone, node] : vrm.bones) {
+        const auto at = std::find(skinState.nodes.begin(), skinState.nodes.end(), &data->nodes[node]);
+        if (skin && at != skinState.nodes.end()) vrm.data.bones.push_back({bone, static_cast<i32>(at - skinState.nodes.begin())});
+    }
     std::vector<const cgltf_node*> pieceNodes;
     const cgltf_scene* sceneNode = data->scene ? data->scene : (data->scenes_count ? &data->scenes[0] : nullptr);
     if (sceneNode) {
@@ -996,21 +1104,29 @@ bool importModel(const std::string& path, CookedModel& model, TextureCompressor 
             const cgltf_material* m = materials.list[materialIndex];
             MaterialData md;
             if (m) {
+                std::vector<std::string>& ignored = model.notes[materialIndex].ignored;
+                const TexturePlace place(leadingTexture(m));
+                const auto placed = [&](const cgltf_texture_view& view, TextureUsage usage, const char* what) {
+                    if (!view.texture || TexturePlace(&view).same(place)) return texture(view, usage);
+                    ignored.push_back(std::string("the ") + what + " texture has a place or texture coordinates of its own, other than the material's first one (left out)");
+                    MEALKIT_WARN("Model %s, material '%s': %s", path.c_str(), m->name ? m->name : "?", ignored.back().c_str());
+                    return kNoTexture;
+                };
                 const cgltf_pbr_metallic_roughness& pbr = m->pbr_metallic_roughness;
                 if (m->has_pbr_metallic_roughness) {
                     std::memcpy(md.baseColor, pbr.base_color_factor, sizeof(md.baseColor));
                     md.metallic = pbr.metallic_factor;
                     md.roughness = pbr.roughness_factor;
-                    md.baseColorTexture = texture(pbr.base_color_texture, TextureUsage::Color);
-                    md.metallicRoughnessTexture = texture(pbr.metallic_roughness_texture, TextureUsage::Linear);
+                    md.baseColorTexture = placed(pbr.base_color_texture, TextureUsage::Color, "base color");
+                    md.metallicRoughnessTexture = placed(pbr.metallic_roughness_texture, TextureUsage::Linear, "metallic-roughness");
                 }
                 std::memcpy(md.emissive, m->emissive_factor, sizeof(md.emissive));
                 if (m->has_emissive_strength)
                     for (f32& e : md.emissive) e *= m->emissive_strength.emissive_strength;
-                md.emissiveTexture = texture(m->emissive_texture, TextureUsage::Color);
-                md.normalTexture = texture(m->normal_texture, TextureUsage::Normal);
+                md.emissiveTexture = placed(m->emissive_texture, TextureUsage::Color, "emissive");
+                md.normalTexture = placed(m->normal_texture, TextureUsage::Normal, "normal");
                 md.normalScale = m->normal_texture.scale;
-                md.occlusionTexture = texture(m->occlusion_texture, TextureUsage::Linear);
+                md.occlusionTexture = placed(m->occlusion_texture, TextureUsage::Linear, "occlusion");
                 if (m->occlusion_texture.texture) md.occlusionStrength = m->occlusion_texture.scale;
                 if (m->has_clearcoat) {
                     md.clearcoat = m->clearcoat.clearcoat_factor;
@@ -1019,6 +1135,22 @@ bool importModel(const std::string& path, CookedModel& model, TextureCompressor 
                 if (m->alpha_mode == cgltf_alpha_mode_mask) md.alphaCutoff = std::max(m->alpha_cutoff, 1e-3f);
                 if (m->alpha_mode == cgltf_alpha_mode_blend) md.features |= kMaterialBlend;
                 if (m->double_sided) md.features |= kMaterialDoubleSided;
+                if (const VrmSource::Material* toon = materials.mtoon(m)) {
+                    const auto picture = [&](i32 index, TextureUsage usage) {
+                        cgltf_texture_view view{};
+                        if (index >= 0) view.texture = &data->textures[index];
+                        return texture(view, usage);
+                    };
+                    model.notes[materialIndex].mtoon = toon->mtoon;
+                    applyMtoon(toon->mtoon, md);
+                    md.shadeMultiplyTexture = model.notes[materialIndex].mtoon.shadeTexture = picture(toon->shade, TextureUsage::Color);
+                    md.shadingShiftTexture = picture(toon->shift, TextureUsage::Linear);
+                    md.shadingShiftTextureScale = toon->shiftScale;
+                    if (md.features & kMaterialOutline) md.outlineWidthMultiplyTexture = picture(toon->outlineWidth, TextureUsage::Linear);
+                    ignored.insert(ignored.end(), toon->ignored.begin(), toon->ignored.end());
+                } else if (m->unlit) {
+                    md.features |= kMaterialUnlit;
+                }
                 std::vector<std::string> problems; // style preset material features (Blender custom properties → extras)
                 applyMaterialExtras(m->extras.data, md, problems, &model.notes[materialIndex].surface,
                                     &model.notes[materialIndex].surfaceValues);
@@ -1036,6 +1168,9 @@ bool importModel(const std::string& path, CookedModel& model, TextureCompressor 
         return false;
     }
     if (!hadNormals) computeNormals(mesh);
+    if (vrm.data.version == 2) turnAround(mesh, morphs.list, model.skeleton, model.clips, vrm.data);
+    vrm.data.lookAt.offset = vrm.data.lookAt.offset * importing.scale;
+    model.vrm = std::move(vrm.data);
 
     if (importing.scale != 1.0f) scaleLengths(importing.scale, mesh, model.pieces, morphs.list, model.skeleton, model.clips);
 

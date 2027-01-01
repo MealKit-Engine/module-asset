@@ -8,6 +8,7 @@
 #include "mealkit/asset/ModelGpu.h"
 #include "mealkit/asset/Scatter.h"
 #include "mealkit/asset/Terrain.h"
+#include "mealkit/asset/Vrm.h"
 #include "mealkit/core/Math.h"
 #include "mealkit/scene/Scene.h"
 
@@ -42,8 +43,10 @@ struct MaterialInfo {
     u32 gpuIndex = 0;                  // the renderer's material table index (vertex material of the lods; 0 without a renderer)
     u32 gpuTextures[4] = {kNoTexture, kNoTexture, kNoTexture, kNoTexture}; // renderer texture indices of the four slots (terrain layers)
     u32 gpuOcclusionTexture = kNoTexture;    // the same for data.occlusionTexture
+    u32 gpuToonTextures[4] = {kNoTexture, kNoTexture, kNoTexture, kNoTexture}; // the same, in the order of kMaterialPictures (asset/MaterialInstance.h)
     std::string surface;                     // its surface shader ("" = none) and the values it gives it (material instances)
     std::vector<SurfaceValue> surfaceValues;
+    MtoonData mtoon; // shadeTexture: the renderer's index
 };
 
 // One piece of a model that breaks (Blender objects with the custom property "mealkit_piece", which the Blender add-on's Cut into Pieces makes).
@@ -95,6 +98,7 @@ struct Model {
     std::vector<MorphTarget> morphs;
     std::vector<ClothPart> cloth;
     u32 movedVertices = 0;
+    VrmData vrm; // a VRM avatar's bones, expressions and eyes (asset/Vrm.h)
     bool deforms() const { return movedVertices > 0; }
     // What it breaks into, in file order. The model itself is drawn whole: its other meshes, or all pieces together when there are none
     std::vector<ModelPiece> pieces;
@@ -225,15 +229,18 @@ private:
     bool load(const std::string& path, Model& out);
     struct MaterialVariant {
         std::unique_ptr<Model> model; // invalid: the model is drawn as it is
+        bool smoothHull = false;      // made for an instance whose outline wants smoothed normals
     };
-    void buildVariant(const std::string& path, const std::string& material, Model& out);
+    void buildVariant(const std::string& path, const std::string& material, MaterialVariant& out);
     // A material instance file and the renderer material made from it (kept and updated in place when the file or its base changes)
     struct Instance {
         std::string base;   // its "base" line ("" when the file couldn't be read)
         u32 gpuIndex = 0;
         bool made = false;  // there is a renderer material
         bool surface = false;
+        bool smoothHull = false; // MaterialData::outlineSmoothNormals: meshes made before that are made again
         unsigned long long time = 0;
+        std::vector<std::pair<std::string, unsigned long long>> pictures; // its own and when they were written
     };
     bool readInstance(const std::string& path, Instance& out);
     bool m_streaming = false;

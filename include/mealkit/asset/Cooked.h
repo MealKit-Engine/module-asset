@@ -6,6 +6,7 @@
 #include "mealkit/asset/Deform.h"
 #include "mealkit/asset/MeshData.h"
 #include "mealkit/asset/ModelGpu.h"
+#include "mealkit/asset/Vrm.h"
 
 #include <string>
 #include <string_view>
@@ -53,6 +54,7 @@ struct CookedModel {
     std::vector<ClothPart> cloth;
     u32 movedVertices = 0; // Model::movedVertices
     std::vector<CookedPiece> pieces;
+    VrmData vrm;
 };
 
 std::string writeCookedModel(const CookedModel& model);
