@@ -170,6 +170,105 @@ void statePose(const AnimStates::State& s, const Skeleton& skeleton, const std::
     if (s.rootSimY && joint >= 0) out[static_cast<size_t>(joint)].translation.y = skeleton.joints[static_cast<size_t>(joint)].rest.translation.y;
 }
 
+// How far a pose is from another, as a pose to put on top of any: rotations in the parent's space, scale as a factor
+JointPose difference(const JointPose& from, const JointPose& to) {
+    const auto ratio = [](f32 a, f32 b) { return std::fabs(a) > 1e-6f ? b / a : 1.0f; };
+    const Quat back{-from.rotation.x, -from.rotation.y, -from.rotation.z, from.rotation.w};
+    return {to.translation - from.translation,
+            to.rotation * back,
+            {ratio(from.scale.x, to.scale.x), ratio(from.scale.y, to.scale.y), ratio(from.scale.z, to.scale.z)}};
+}
+
+JointPose mix(const JointPose& a, const JointPose& b, f32 t) {
+    return {lerp(a.translation, b.translation, t), nlerp(a.rotation, b.rotation, t), lerp(a.scale, b.scale, t)};
+}
+
+// An additive layer's state: the differences of its clips, blended. Nothing for an empty state or a missing clip
+void stateDifference(const AnimStates::Layer& layer, const AnimStates::State& s, const Skeleton& skeleton, const std::vector<AnimationClip>& clips,
+                     f32 phase, f32 blend, f32 blend2, std::vector<JointPose>& out) {
+    thread_local std::vector<JointPose> first, pose;
+    thread_local std::vector<Weight> weights;
+    out.assign(skeleton.joints.size(), JointPose{});
+    weightsOf(s, blend, blend2, weights);
+    f32 sum = 0.0f;
+    for (const Weight& w : weights) {
+        if (w.weight <= 0.0f) continue;
+        sum += w.weight;
+        const AnimationClip* clip = clipOf(clips, s.points[w.point]);
+        const AnimationClip* from = layer.additiveFrom.empty() ? clip : findClip(clips, layer.additiveFrom);
+        if (clip && from) {
+            samplePose(skeleton, *from, 0.0f, false, first);
+            samplePose(skeleton, *clip, phase * clip->duration, s.loop, pose);
+        }
+        for (size_t j = 0; j < out.size(); ++j) out[j] = mix(out[j], clip && from ? difference(first[j], pose[j]) : JointPose{}, w.weight / sum);
+    }
+}
+
+// The layer's weight on each joint: what the nearest named joint at or above it says, 0 when none does
+void maskWeights(const AnimStates::Layer& layer, const Skeleton& skeleton, std::vector<f32>& out) {
+    out.assign(skeleton.joints.size(), layer.mask.empty() ? 1.0f : -1.0f);
+    for (const auto& [name, weight] : layer.mask)
+        if (const i32 joint = findJoint(skeleton, name); joint >= 0) out[static_cast<size_t>(joint)] = weight;
+    for (size_t j = 0; j < out.size(); ++j) {
+        const i32 parent = skeleton.joints[j].parent; // parents come first
+        if (out[j] < 0.0f) out[j] = parent >= 0 ? out[static_cast<size_t>(parent)] : 0.0f;
+    }
+}
+
+// What a layer plays: its state and, while it fades in, the one before
+struct LayerPlay {
+    const AnimStates::State* state = nullptr;
+    const AnimStates::State* from = nullptr; // null = not fading
+    f32 fade = 1.0f;
+};
+bool layerPlay(const AnimStates::Layer& layer, const AnimInstance& anim, LayerPlay& out) {
+    if (anim.set < 0 || anim.weight <= 0.0f || anim.state >= layer.states.size()) return false;
+    out.state = &layer.states[anim.state];
+    if (anim.fade < 1.0f && anim.from < layer.states.size()) out.from = &layer.states[anim.from], out.fade = anim.fade;
+    return !out.state->empty || (out.from && !out.from->empty);
+}
+
+void addLayerPose(const AnimStates::Layer& layer, const Skeleton& skeleton, const std::vector<AnimationClip>& clips, const AnimInstance& anim,
+                  std::vector<JointPose>& out) {
+    LayerPlay play;
+    if (!layerPlay(layer, anim, play)) return;
+    thread_local std::vector<JointPose> pose, before;
+    thread_local std::vector<f32> mask;
+    maskWeights(layer, skeleton, mask);
+    const size_t count = std::min(out.size(), skeleton.joints.size());
+    if (layer.additive) {
+        stateDifference(layer, *play.state, skeleton, clips, anim.phase, anim.blend, anim.blend2, pose);
+        if (play.from) {
+            stateDifference(layer, *play.from, skeleton, clips, anim.fromPhase, anim.fromBlend, anim.fromBlend2, before);
+            blendPoses(before, pose, play.fade, pose);
+        }
+        for (size_t j = 0; j < count; ++j) {
+            const f32 w = mask[j] * anim.weight;
+            if (w <= 0.0f) continue;
+            const JointPose d = mix(JointPose{}, pose[j], w);
+            out[j].translation += d.translation;
+            out[j].rotation = d.rotation * out[j].rotation;
+            out[j].scale = {out[j].scale.x * d.scale.x, out[j].scale.y * d.scale.y, out[j].scale.z * d.scale.z};
+        }
+        return;
+    }
+    // An empty state has no pose of its own: the other one covers as much as it is faded in
+    f32 cover = 1.0f;
+    if (!play.state->empty) statePose(*play.state, skeleton, clips, anim.phase, anim.blend, anim.blend2, pose);
+    if (play.from && !play.from->empty) {
+        statePose(*play.from, skeleton, clips, anim.fromPhase, anim.fromBlend, anim.fromBlend2, play.state->empty ? pose : before);
+        if (play.state->empty) cover = 1.0f - play.fade;
+        else blendPoses(before, pose, play.fade, pose);
+    } else if (play.from) {
+        cover = play.fade;
+    }
+    for (size_t j = 0; j < count; ++j) {
+        const f32 w = mask[j] * anim.weight * cover;
+        if (w >= 1.0f) out[j] = pose[j];
+        else if (w > 0.0f) out[j] = mix(out[j], pose[j], w);
+    }
+}
+
 void stateMorphs(const AnimStates::State& s, const std::vector<MorphTarget>& targets, const std::vector<AnimationClip>& clips, f32 phase,
                  f32 blend, f32 blend2, std::vector<f32>& out) {
     thread_local std::vector<Weight> weights;
@@ -187,6 +286,71 @@ void stateMorphs(const AnimStates::State& s, const std::vector<MorphTarget>& tar
     }
     if (rest > 1e-4f)
         for (size_t i = 0; i < out.size(); ++i) out[i] += targets[i].rest * rest;
+}
+
+// Shape keys of a layer's clips that move any: in their place, or for an additive layer the difference on top
+void addLayerMorphs(const AnimStates::Layer& layer, const std::vector<MorphTarget>& targets, const std::vector<AnimationClip>& clips,
+                    const AnimInstance& anim, std::vector<f32>& out) {
+    LayerPlay play;
+    if (!layerPlay(layer, anim, play)) return;
+    thread_local std::vector<Weight> weights;
+    thread_local std::vector<f32> sample, first, sum;
+    const u32 count = static_cast<u32>(targets.size());
+    sum.assign(count, 0.0f);
+    f32 cover = 0.0f;
+    const AnimationClip* reference = layer.additiveFrom.empty() ? nullptr : findClip(clips, layer.additiveFrom);
+    const auto add = [&](const AnimStates::State& s, f32 phase, f32 blend, f32 blend2, f32 part) {
+        weightsOf(s, blend, blend2, weights);
+        for (const Weight& w : weights) {
+            const AnimationClip* clip = clipOf(clips, s.points[w.point]);
+            if (!clip) continue;
+            sampleMorphs(*clip, count, phase * clip->duration, s.loop, sample);
+            if (sample.empty()) continue;
+            if (layer.additive) {
+                const AnimationClip* from = layer.additiveFrom.empty() ? clip : reference;
+                if (!from) continue;
+                sampleMorphs(*from, count, 0.0f, false, first);
+                for (u32 i = 0; i < count; ++i) sample[i] -= first.empty() ? targets[i].rest : first[i];
+            }
+            for (u32 i = 0; i < count; ++i) sum[i] += sample[i] * w.weight * part;
+            cover += w.weight * part;
+        }
+    };
+    add(*play.state, anim.phase, anim.blend, anim.blend2, play.fade);
+    if (play.from) add(*play.from, anim.fromPhase, anim.fromBlend, anim.fromBlend2, 1.0f - play.fade);
+    const f32 kept = layer.additive ? 1.0f : std::max(0.0f, 1.0f - cover * anim.weight);
+    for (u32 i = 0; i < count; ++i) out[i] = out[i] * kept + sum[i] * anim.weight;
+}
+
+// One update of the states before the first layer, or of one layer
+void updateStates(const std::vector<AnimStates::State>& states, const std::vector<AnimationClip>& clips, AnimInstance& anim, const AnimParams& params,
+                  f32 dt, std::vector<std::string>* events) {
+    const AnimStates::State* current = &states[anim.state];
+    for (const AnimStates::Transition& t : current->transitions) {
+        if (t.target == anim.state || !passes(t, *current, anim.phase, params)) continue;
+        // Back to the state still fading out, with an empty one of the two: the layer goes on from as much as it covers now (a fire button tapped)
+        const bool back = anim.fade < 1.0f && t.target == anim.from && (current->empty || states[t.target].empty);
+        const f32 reached = back ? 1.0f - anim.fade : 0.0f;
+        anim.from = anim.state;
+        anim.fromPhase = anim.phase;
+        anim.fromBlend = anim.blend;
+        anim.fromBlend2 = anim.blend2;
+        anim.state = t.target;
+        anim.phase = 0.0f;
+        current = &states[anim.state];
+        anim.fadeSeconds = current->blendIn;
+        anim.fade = anim.fadeSeconds > 0.0f ? reached : 1.0f;
+        break;
+    }
+    anim.blend = current->blendParam.empty() ? 0.0f : params.get(current->blendParam);
+    anim.blend2 = current->blendParam2.empty() ? 0.0f : params.get(current->blendParam2);
+    anim.prevPhase = anim.phase;
+    anim.wrapped = false;
+    advance(*current, clips, anim.blend, anim.blend2, dt, anim.phase, events, &anim.wrapped);
+    if (anim.fade < 1.0f) {
+        advance(states[anim.from], clips, anim.fromBlend, anim.fromBlend2, dt, anim.fromPhase, nullptr); // fading-out state fires no events
+        anim.fade = std::min(1.0f, anim.fade + dt / anim.fadeSeconds);
+    }
 }
 
 } // namespace
@@ -212,8 +376,12 @@ bool AnimParams::fired(std::string_view name) const {
 
 bool AnimStates::parse(std::string_view source, const std::string& path, const std::string& setName, std::vector<std::string>& errors) {
     text::LineReader r(source, text::kAnim, path);
-    Set set{setName, {}};
+    Set set{setName, {}, {}};
+    constexpr size_t kOwn = ~size_t{0}; // the states before the first layer
+    size_t layer = kOwn;                // whose states are being read
+    const auto statesOf = [&](size_t of) -> std::vector<State>& { return of == kOwn ? set.states : set.layers[of].states; };
     struct Pending {
+        size_t layer;
         u32 state;
         u32 line;
         std::vector<std::string_view> words; // after "->"
@@ -224,6 +392,7 @@ bool AnimStates::parse(std::string_view source, const std::string& path, const s
     State* state = nullptr;
     u32 blendIndent = 0;  // indentation of the "blend" line while its clip lines follow (0 = none)
     bool blend2d = false;
+    bool layerHead = false; // after a "layer" line, before its first state
     while (r.next(line)) {
         if (blendIndent && line.indent > blendIndent && state) { // "clip x [y]" under blend
             text::splitWords(line.text, w);
@@ -239,16 +408,47 @@ bool AnimStates::parse(std::string_view source, const std::string& path, const s
         text::splitWords(line.text, w);
         const std::string_view key = w[0];
         if (line.indent == 0) {
-            if (key != "state" || w.size() != 2) {
-                r.error(line, "expected \"state <name>\"");
-                state = nullptr;
+            state = nullptr;
+            layerHead = false;
+            if ((key != "state" && key != "layer") || w.size() != 2) {
+                r.error(line, "expected \"state <name>\" or \"layer <name>\"");
                 continue;
             }
-            for (const State& s : set.states)
+            if (key == "layer") {
+                for (const Layer& l : set.layers)
+                    if (l.name == w[1]) r.error(line, "layer '" + std::string(w[1]) + "' is defined twice");
+                layer = set.layers.size();
+                set.layers.push_back({});
+                set.layers.back().name = std::string(w[1]);
+                layerHead = true;
+                continue;
+            }
+            std::vector<State>& states = statesOf(layer);
+            for (const State& s : states)
                 if (s.name == w[1]) r.error(line, "state '" + std::string(w[1]) + "' is defined twice");
-            set.states.push_back({});
-            state = &set.states.back();
+            states.push_back({});
+            state = &states.back();
             state->name = std::string(w[1]);
+            continue;
+        }
+        f32 value = 0.0f;
+        if (layerHead) {
+            Layer& l = set.layers.back();
+            if (key == "mask") {
+                const bool ok = w.size() == 2 || (w.size() == 3 && text::parseNumber(w[2], value) && value >= 0.0f && value <= 1.0f);
+                if (ok) l.mask.emplace_back(std::string(w[1]), w.size() == 3 ? value : 1.0f);
+                else r.error(line, "expected \"mask <joint>\" or \"mask <joint> <weight 0 to 1>\"");
+            } else if (key == "additive" && w.size() <= 2) {
+                l.additive = true;
+                l.additiveFrom = w.size() == 2 ? std::string(w[1]) : std::string();
+            } else if (key == "weight" && w.size() == 2) {
+                const bool fixed = text::parseNumber(w[1], value);
+                if (fixed && (value < 0.0f || value > 1.0f)) r.error(line, "weight is a parameter or a number from 0 to 1");
+                else if (fixed) l.weight = value, l.weightParam.clear();
+                else l.weightParam = std::string(w[1]);
+            } else {
+                r.error(line, "unknown line \"" + std::string(line.text) + "\" of a layer (mask, additive, weight)");
+            }
             continue;
         }
         if (!state) {
@@ -260,9 +460,11 @@ bool AnimStates::parse(std::string_view source, const std::string& path, const s
             r.error(line, std::string("expected \"") + std::string(key) + " <" + what + ">\"");
             return false;
         };
-        f32 value = 0.0f;
         if (key == "->") {
-            pending.push_back({static_cast<u32>(set.states.size() - 1), line.number, {w.begin() + 1, w.end()}});
+            pending.push_back({layer, static_cast<u32>(statesOf(layer).size() - 1), line.number, {w.begin() + 1, w.end()}});
+        } else if (key == "empty" && w.size() == 1) {
+            if (layer == kOwn) r.error(line, "only a state of a layer can be empty");
+            else state->empty = true;
         } else if (key == "clip") {
             if (one("clip")) state->points.assign(1, {std::string(w[1]), 0.0f, 0.0f});
         } else if (key == "blend") {
@@ -289,6 +491,8 @@ bool AnimStates::parse(std::string_view source, const std::string& path, const s
             if (!text::parseNumber(w[1], value)) r.error(line, std::string(key) + " is a number");
             else if (key == "speed") state->speed = value;
             else state->blendIn = std::max(0.0f, value);
+        } else if (key == "rootMotion" && layer != kOwn) {
+            r.error(line, "rootMotion is only for the states before the first layer");
         } else if (key == "rootMotion") {
             const bool sim = w.size() >= 3 && w[2] == "sim", simY = sim && w.size() == 4 && w[3] == "y";
             if (w.size() != 2 && !(sim && w.size() == 3) && !simY) {
@@ -299,27 +503,37 @@ bool AnimStates::parse(std::string_view source, const std::string& path, const s
             state->rootSim = sim;
             state->rootSimY = simY;
         } else {
-            r.error(line, "unknown line \"" + std::string(line.text) + "\" (clip, blend, loop, speed, blendIn, rootMotion, event, ->)");
+            r.error(line, "unknown line \"" + std::string(line.text) + "\" (clip, blend, empty, loop, speed, blendIn, rootMotion, event, ->)");
         }
     }
     if (blendIndent && state && !blend2d)
         std::stable_sort(state->points.begin(), state->points.end(), [](const Point& x, const Point& y) { return x.at < y.at; });
     for (const State& s : set.states)
         if (s.points.empty()) r.error(0, "state '" + s.name + "' has no clip");
+    if (set.states.empty() && !set.layers.empty()) r.error(0, "layers need states to play on: put some before the first layer");
+    for (Layer& l : set.layers) {
+        if (l.states.empty()) r.error(0, "layer '" + l.name + "' has no states");
+        for (State& s : l.states) {
+            if (s.points.empty() != s.empty)
+                r.error(0, "state '" + s.name + "' of layer '" + l.name + (s.empty ? "' is empty and has a clip" : "' has no clip (write \"empty\" for none)"));
+            s.empty = s.points.empty();
+        }
+    }
     for (const Pending& p : pending) {
-        State& from = set.states[p.state];
+        std::vector<State>& states = statesOf(p.layer);
+        State& from = states[p.state];
         const std::vector<std::string_view>& tw = p.words;
         if (tw.empty()) {
             r.error(p.line, "expected \"-> <state> if <condition>\" or \"-> <state> on <trigger>\"");
             continue;
         }
-        const auto target = std::find_if(set.states.begin(), set.states.end(), [&](const State& s) { return s.name == tw[0]; });
-        if (target == set.states.end()) {
-            r.error(p.line, "transition to unknown state '" + std::string(tw[0]) + "'");
+        const auto target = std::find_if(states.begin(), states.end(), [&](const State& s) { return s.name == tw[0]; });
+        if (target == states.end()) {
+            r.error(p.line, "transition to unknown state '" + std::string(tw[0]) + (p.layer == kOwn ? "'" : "' of layer '" + set.layers[p.layer].name + "'"));
             continue;
         }
         Transition t;
-        t.target = static_cast<u32>(target - set.states.begin());
+        t.target = static_cast<u32>(target - states.begin());
         bool ok = tw.size() >= 3 && (tw[1] == "if" || tw[1] == "on");
         if (ok && tw[1] == "on") {
             ok = tw.size() == 3;
@@ -400,31 +614,24 @@ void updateAnim(const AnimStates& states, i32 set, const std::vector<AnimationCl
         return;
     }
     const AnimStates::Set& s = states.set(static_cast<u32>(set));
-    if (anim.set != set || anim.state >= s.states.size() || anim.from >= s.states.size()) anim = {set};
-    const AnimStates::State* current = &s.states[anim.state];
-    for (const AnimStates::Transition& t : current->transitions) {
-        if (t.target == anim.state || !passes(t, *current, anim.phase, params)) continue;
-        anim.from = anim.state;
-        anim.fromPhase = anim.phase;
-        anim.fromBlend = anim.blend;
-        anim.fromBlend2 = anim.blend2;
-        anim.state = t.target;
-        anim.phase = 0.0f;
-        current = &s.states[anim.state];
-        anim.fadeSeconds = current->blendIn;
-        anim.fade = anim.fadeSeconds > 0.0f ? 0.0f : 1.0f;
-        break;
+    if (anim.set != set || anim.state >= s.states.size() || anim.from >= s.states.size()) {
+        anim = {};
+        anim.set = set;
+    }
+    updateStates(s.states, clips, anim, params, dt, events);
+    anim.layers.resize(s.layers.size());
+    for (size_t i = 0; i < s.layers.size(); ++i) {
+        const AnimStates::Layer& layer = s.layers[i];
+        AnimInstance& play = anim.layers[i];
+        if (play.set != set || play.state >= layer.states.size() || play.from >= layer.states.size()) {
+            play = {};
+            play.set = set;
+        }
+        if (layer.states.empty()) continue; // its states had problems
+        play.weight = std::clamp(layer.weightParam.empty() ? layer.weight : params.get(layer.weightParam), 0.0f, 1.0f);
+        updateStates(layer.states, clips, play, params, dt, play.weight > 0.0f ? events : nullptr);
     }
     params.triggers.clear();
-    anim.blend = current->blendParam.empty() ? 0.0f : params.get(current->blendParam);
-    anim.blend2 = current->blendParam2.empty() ? 0.0f : params.get(current->blendParam2);
-    anim.prevPhase = anim.phase;
-    anim.wrapped = false;
-    advance(*current, clips, anim.blend, anim.blend2, dt, anim.phase, events, &anim.wrapped);
-    if (anim.fade < 1.0f) {
-        advance(s.states[anim.from], clips, anim.fromBlend, anim.fromBlend2, dt, anim.fromPhase, nullptr); // fading-out state fires no events
-        anim.fade = std::min(1.0f, anim.fade + dt / anim.fadeSeconds);
-    }
 }
 
 void animPose(const AnimStates& states, const Skeleton& skeleton, const std::vector<AnimationClip>& clips,
@@ -433,10 +640,12 @@ void animPose(const AnimStates& states, const Skeleton& skeleton, const std::vec
     const AnimStates::Set& s = states.set(static_cast<u32>(anim.set));
     if (anim.state >= s.states.size()) return restPose(skeleton, out);
     statePose(s.states[anim.state], skeleton, clips, anim.phase, anim.blend, anim.blend2, out);
-    if (anim.fade >= 1.0f || anim.from >= s.states.size()) return;
-    thread_local std::vector<JointPose> before;
-    statePose(s.states[anim.from], skeleton, clips, anim.fromPhase, anim.fromBlend, anim.fromBlend2, before);
-    blendPoses(before, out, anim.fade, out);
+    if (anim.fade < 1.0f && anim.from < s.states.size()) {
+        thread_local std::vector<JointPose> before;
+        statePose(s.states[anim.from], skeleton, clips, anim.fromPhase, anim.fromBlend, anim.fromBlend2, before);
+        blendPoses(before, out, anim.fade, out);
+    }
+    for (size_t i = 0; i < std::min(s.layers.size(), anim.layers.size()); ++i) addLayerPose(s.layers[i], skeleton, clips, anim.layers[i], out);
 }
 
 void animMorphs(const AnimStates& states, const std::vector<MorphTarget>& targets, const std::vector<AnimationClip>& clips,
@@ -446,10 +655,12 @@ void animMorphs(const AnimStates& states, const std::vector<MorphTarget>& target
     const AnimStates::Set& s = states.set(static_cast<u32>(anim.set));
     if (anim.state >= s.states.size()) return;
     stateMorphs(s.states[anim.state], targets, clips, anim.phase, anim.blend, anim.blend2, out);
-    if (anim.fade >= 1.0f || anim.from >= s.states.size()) return;
-    thread_local std::vector<f32> before;
-    stateMorphs(s.states[anim.from], targets, clips, anim.fromPhase, anim.fromBlend, anim.fromBlend2, before);
-    for (size_t i = 0; i < out.size(); ++i) out[i] = lerp(before[i], out[i], anim.fade);
+    if (anim.fade < 1.0f && anim.from < s.states.size()) {
+        thread_local std::vector<f32> before;
+        stateMorphs(s.states[anim.from], targets, clips, anim.fromPhase, anim.fromBlend, anim.fromBlend2, before);
+        for (size_t i = 0; i < out.size(); ++i) out[i] = lerp(before[i], out[i], anim.fade);
+    }
+    for (size_t i = 0; i < std::min(s.layers.size(), anim.layers.size()); ++i) addLayerMorphs(s.layers[i], targets, clips, anim.layers[i], out);
 }
 
 Vec3 animRootDelta(const AnimStates& states, const Skeleton& skeleton, const std::vector<AnimationClip>& clips, const AnimInstance& anim) {

@@ -1730,6 +1730,159 @@ TEST_CASE(asset, camera_clip) {
 }
 #endif
 
+TEST_CASE(asset, animation_layers) {
+    // hips > spine > arm, hips > leg; each clip moves every joint by its own amount on x, and turns the arm by `turn` per second
+    asset::Skeleton sk;
+    for (const auto& [name, parent] : {std::pair{"hips", -1}, {"spine", 0}, {"arm", 1}, {"leg", 0}}) {
+        sk.joints.push_back({});
+        sk.joints.back().name = name;
+        sk.joints.back().parent = parent;
+    }
+    std::vector<asset::MorphTarget> targets(2);
+    std::vector<asset::AnimationClip> clips;
+    const auto add = [&](const char* name, f32 x, f32 perFrame, f32 turn, f32 smile) {
+        asset::AnimationClip c;
+        c.name = name;
+        c.frames = 31; // one second
+        c.duration = 1.0f;
+        for (u32 f = 0; f < c.frames; ++f)
+            for (u32 j = 0; j < 4; ++j) {
+                asset::JointPose p;
+                p.translation.x = x + perFrame * static_cast<f32>(f);
+                if (j == 2) p.rotation = quatFromAxisAngle({0, 0, 1}, turn * static_cast<f32>(f) / 30.0f);
+                c.poses.push_back(p);
+            }
+        if (smile >= 0.0f)
+            for (u32 f = 0; f < c.frames; ++f) c.morphs.insert(c.morphs.end(), {smile + 0.01f * static_cast<f32>(f), 0.0f});
+        clips.push_back(std::move(c));
+    };
+    add("run", 1.0f, 0.0f, 0.0f, 0.2f);
+    add("shoot", 5.0f, 0.0f, 0.0f, 0.6f);
+    add("breathe", 7.0f, 0.1f, 1.0f, 0.5f);
+    add("up", 9.0f, 0.0f, 0.0f, -1.0f);
+
+    const auto parse = [](const char* text, asset::AnimStates& states) {
+        std::vector<std::string> errors;
+        states.parse((std::string("@format anim 1\n") + text).c_str(), "p.anim", "p", errors);
+        std::string all;
+        for (const std::string& e : errors) all += e + "\n";
+        return all;
+    };
+    const std::string upper = "state run\n  clip run\nlayer upper\n  mask spine\n  mask arm 0.5\nstate none\n  empty\n  blendIn 0.5\n  -> shoot on fire\n"
+                              "state shoot\n  clip shoot\n  blendIn 0.5\n  event 0.9 Shot\n  -> none if !firing\n";
+    asset::AnimStates states;
+    TEST_CHECK(parse(upper.c_str(), states).empty());
+    TEST_CHECK(states.set(0).states.size() == 1 && states.set(0).layers.size() == 1 && states.set(0).layers[0].states.size() == 2);
+    asset::AnimInstance anim;
+    asset::AnimParams params;
+    std::vector<asset::JointPose> pose;
+    std::vector<f32> morphs;
+    std::vector<std::string> events;
+    const auto x = [&](u32 j) { return pose[j].translation.x; };
+    const auto near = [](f32 a, f32 b) { return std::fabs(a - b) < 1e-4f; };
+    const auto step = [&](f32 dt) {
+        asset::updateAnim(states, 0, clips, anim, params, dt, &events);
+        asset::animPose(states, sk, clips, anim, pose);
+        asset::animMorphs(states, targets, clips, anim, morphs);
+    };
+    step(0.0f); // an empty state shows what is under it
+    TEST_CHECK(near(x(0), 1.0f) && near(x(1), 1.0f) && near(x(2), 1.0f) && near(x(3), 1.0f) && near(morphs[0], 0.2f));
+    params.set("firing", true);
+    params.trigger("fire");
+    step(0.25f); // half faded in: the spine half way to the clip, the arm at half of that, the legs run on
+    TEST_CHECK(near(anim.layers[0].fade, 0.5f) && near(x(0), 1.0f) && near(x(1), 3.0f) && near(x(2), 2.0f) && near(x(3), 1.0f));
+    TEST_CHECK(near(morphs[0], 0.5f * (0.2f + 0.075f) + 0.5f * (0.6f + 0.075f)));
+    step(0.25f);
+    TEST_CHECK(near(x(0), 1.0f) && near(x(1), 5.0f) && near(x(2), 3.0f) && near(x(3), 1.0f) && events.empty());
+    step(0.45f);
+    TEST_CHECK(events.size() == 1 && events[0] == "Shot" && anim.state == 0); // the layer's event; the run was not interrupted
+    params.set("firing", false);
+    step(0.125f); // out again: a quarter gone
+    TEST_CHECK(near(x(1), 4.0f) && near(x(3), 1.0f));
+    params.set("firing", true);
+    params.trigger("fire");
+    step(0.0f); // fired again while going out: it goes on from there
+    TEST_CHECK(near(x(1), 4.0f));
+    step(0.125f);
+    TEST_CHECK(near(x(1), 5.0f));
+    params.set("firing", false);
+    step(0.5f);
+    TEST_CHECK(near(x(1), 1.0f) && near(x(2), 1.0f));
+
+    // Weight from a parameter; at 0 the layer is silent
+    TEST_CHECK(parse("state run\n  clip run\nlayer aim\n  mask arm\n  weight aiming\nstate shoot\n  clip shoot\n  event 0.5 Shot\n", states).empty());
+    anim = {}, params = {}, events.clear();
+    step(0.6f);
+    TEST_CHECK(near(x(2), 1.0f) && events.empty());
+    params.set("aiming", 0.25f);
+    step(0.0f);
+    TEST_CHECK(near(x(1), 1.0f) && near(x(2), 2.0f));
+    params.set("aiming", 7.0f);
+    step(0.0f);
+    TEST_CHECK(near(x(2), 5.0f));
+
+    // Additive: what the clip moved since its first frame, whatever pose it is put on
+    TEST_CHECK(parse("state run\n  clip run\nlayer breath\n  additive\n  weight 0.5\nstate breathe\n  clip breathe\n", states).empty());
+    anim = {};
+    step(0.5f);
+    TEST_CHECK(near(x(0), 1.0f + 0.75f) && near(x(3), 1.75f) && near(morphs[0], 0.35f + 0.075f));
+    TEST_CHECK(near(pose[2].rotation.z, std::sin(0.125f)) && pose[0].rotation.w == 1.0f);
+    // From another clip's first frame: the aim offset
+    TEST_CHECK(parse("state run\n  clip run\nlayer aim\n  additive shoot\n  mask spine\nstate aim\n  blend pitch\n    shoot 0\n    up 1\n", states).empty());
+    anim = {}, params = {};
+    step(0.1f);
+    TEST_CHECK(near(x(1), 1.0f) && near(x(0), 1.0f));
+    params.set("pitch", 0.5f);
+    step(0.1f);
+    TEST_CHECK(near(x(0), 1.0f) && near(x(1), 3.0f) && near(x(2), 3.0f));
+    // A joint or a clip the model doesn't have: the layer changes nothing
+    TEST_CHECK(parse("state run\n  clip run\nlayer a\n  mask tail\nstate s\n  clip shoot\nlayer b\n  additive nothing\nstate s\n  clip up\n", states).empty());
+    step(0.1f);
+    TEST_CHECK(anim.layers.size() == 2); // a changed file: the layers start over
+    for (u32 j = 0; j < 4; ++j) TEST_CHECK(near(x(j), 1.0f));
+
+    // The same inputs give the same bits: two machines, or a match and its replay
+    TEST_CHECK(parse(upper.c_str(), states).empty());
+    const auto run = [&] {
+        asset::AnimInstance a;
+        asset::AnimParams p;
+        std::vector<asset::JointPose> out;
+        std::vector<f32> bits;
+        for (u32 i = 0; i < 120; ++i) {
+            p.set("firing", i % 40 < 25);
+            if (i % 40 == 3) p.trigger("fire");
+            asset::updateAnim(states, 0, clips, a, p, 1.0f / 60.0f);
+            asset::animPose(states, sk, clips, a, out);
+            for (const asset::JointPose& j : out) bits.insert(bits.end(), {j.translation.x, j.rotation.z, j.rotation.w});
+        }
+        return bits;
+    };
+    const std::vector<f32> one = run();
+    TEST_CHECK(one == run() && *std::max_element(one.begin(), one.end()) > 4.0f);
+
+    // Mistakes
+    const auto fails = [&](const char* text, const char* with) {
+        asset::AnimStates bad;
+        const std::string got = parse(text, bad);
+        asset::AnimInstance a;
+        asset::AnimParams p;
+        asset::updateAnim(bad, 0, clips, a, p, 0.1f); // what is left still plays
+        asset::animPose(bad, sk, clips, a, pose);
+        return got.find(with) != std::string::npos;
+    };
+    TEST_CHECK(fails("state a\n  clip run\n  empty\n", "only a state of a layer"));
+    TEST_CHECK(fails("state a\n  clip run\nlayer l\nstate b\n  loop true\n", "has no clip"));
+    TEST_CHECK(fails("state a\n  clip run\nlayer l\nstate b\n  empty\n  clip run\n", "is empty and has a clip"));
+    TEST_CHECK(fails("state a\n  clip run\nlayer l\n", "has no states"));
+    TEST_CHECK(fails("state a\n  clip run\nlayer l\nstate b\n  clip run\nlayer l\nstate b\n  clip run\n", "'l' is defined twice"));
+    TEST_CHECK(fails("state a\n  clip run\nlayer l\nstate b\n  clip run\n  -> a if x\n", "unknown state 'a' of layer 'l'"));
+    TEST_CHECK(fails("state a\n  clip run\nlayer l\nstate b\n  clip run\n  rootMotion hips\n", "before the first layer"));
+    TEST_CHECK(fails("state a\n  clip run\nlayer l\n  mask hips 2\nstate b\n  clip run\n", "mask <joint>"));
+    TEST_CHECK(fails("state a\n  clip run\nlayer l\n  weight 2\nstate b\n  clip run\n", "0 to 1"));
+    TEST_CHECK(fails("state a\n  clip run\nlayer l\n  clip run\nstate b\n  clip run\n", "of a layer (mask"));
+    TEST_CHECK(fails("layer l\nstate b\n  clip run\n", "layers need states"));
+}
+
 #if MEALKIT_TEST_UI
 
 TEST_CASE(asset, animation_states) {
