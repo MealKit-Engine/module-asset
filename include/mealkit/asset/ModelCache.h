@@ -103,7 +103,7 @@ struct Model {
     std::vector<ClothPart> cloth;
     u32 movedVertices = 0;
     VrmData vrm; // a VRM avatar's bones, expressions and eyes (asset/Vrm.h)
-    std::vector<AttachedEffect> effects; // particle effects and trails at its attach points (<model>.import; asset/Attached.h)
+    std::vector<AttachedEffect> effects; // particle effects, trails and held models at its attach points (<model>.import; asset/Attached.h)
     SpringBones springs; // hair, tails and skirts that swing (asset/SpringBone.h)
     bool deforms() const { return movedVertices > 0 || springs.valid() || !effects.empty(); } // draw with a DeformState
     // What it breaks into, in file order. The model itself is drawn whole: its other meshes, or all pieces together when there are none

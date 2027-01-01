@@ -41,6 +41,9 @@
 //                                   what a blade sweeps over between two attach points, for that long. Colors are #RRGGBB or #RRGGBBAA, the end color is
 //                                   the first one faded out without one. add: glows. picture: under assets, its top where the blade is now, its left
 //                                   side at the first point. A model without a skeleton has its attach points on itself (any word as the joint)
+//   hold <model file> <attach point> [on <event>] [off <event>] [stay]
+//                                   another model in its hand: a weapon, a hat, a lantern (a path under assets, no spaces), drawn at the attach point
+//                                   with its own effects and trails (asset/Attached.h). on, off, stay: as above. Drawing only, not in the content hash
 //   material <file.material> <material name>
 //                                   that material of the model (its name is the rest of the line) is drawn with a material instance file (path under
 //                                   assets, no spaces; asset/MaterialInstance.h), the others stay as they are: a face shadow picture for the face
@@ -92,9 +95,10 @@ struct ImportSpringCollider {
 };
 inline constexpr u32 kMaxImportSprings = 256; // of each, the same
 
-// An effect or trail line (asset/Attached.h)
+// An effect, trail or hold line (asset/Attached.h)
 struct ImportEffect {
-    std::string effect;     // empty: a trail
+    std::string effect;     // empty: a trail, or model
+    std::string model;      // a held model
     std::string point, tip; // attach points; tip: a trail's other edge
     std::string on, off;    // animation events; on empty: always
     bool stay = false;      // stays on when the state whose event started it ends
@@ -103,7 +107,7 @@ struct ImportEffect {
     u32 color = 0xFFFFFFFFu, colorEnd = 0x00FFFFFFu; // RGBA8 as core Color: where the blade is, and at the trail's end
     bool add = false;
     std::string picture;
-    bool trail() const { return effect.empty(); }
+    bool trail() const { return effect.empty() && model.empty(); }
 };
 inline constexpr u32 kMaxImportEffects = 32; // the same
 

@@ -38,7 +38,7 @@ CollisionPrimitive fitted(CollisionKind kind, Vec3 lo, Vec3 hi) {
 
 bool optionKey(std::string_view key) {
     return key == "scale" || key == "lods" || key == "texturesize" || key == "attach" || key == "animations" ||
-           key == "bone" || key == "spring" || key == "springcollider" || key == "springs" || key == "effect" || key == "trail" || key == "material";
+           key == "bone" || key == "spring" || key == "springcollider" || key == "springs" || key == "effect" || key == "trail" || key == "hold" || key == "material";
 }
 
 // #RRGGBB or #RRGGBBAA
@@ -56,7 +56,7 @@ bool readColor(std::string_view word, u32& out) {
     return true;
 }
 
-// The words of an effect or trail line
+// The words of an effect, trail or hold line
 bool readEffect(const std::vector<std::string_view>& words, ImportEffect& out) {
     const bool trail = words[0] == "trail";
     if (words.size() < (trail ? 5u : 3u)) return false;
@@ -67,7 +67,8 @@ bool readEffect(const std::vector<std::string_view>& words, ImportEffect& out) {
         out.colorEnd = out.color & 0x00FFFFFFu;
         at = words.size() > 5 && readColor(words[5], out.colorEnd) ? 6 : 5;
     } else {
-        out.effect = std::string(words[1]), out.point = std::string(words[2]);
+        (words[0] == "hold" ? out.model : out.effect) = std::string(words[1]), out.point = std::string(words[2]);
+        if (!out.model.empty() && !isAssetRelativePath(out.model)) return false;
     }
     for (; at < words.size(); ++at) {
         const std::string_view word = words[at];
@@ -152,10 +153,10 @@ ImportOptions readImportOptions(std::string_view source, const std::string& path
             else reader.error(line, "springs on or springs off");
             continue;
         }
-        if (key == "effect" || key == "trail") {
+        if (key == "effect" || key == "trail" || key == "hold") {
             ImportEffect effect;
             if (out.effects.size() < kMaxImportEffects && readEffect(words, effect)) out.effects.push_back(std::move(effect));
-            else reader.error(line, std::string(key == "effect" ? "effect <effect> <attach point>" : "trail <attach point> <attach point> <seconds> <color #RRGGBB> [<end color>] [add] [picture <file>]") +
+            else reader.error(line, std::string(key == "effect" ? "effect <effect> <attach point>" : key == "hold" ? "hold <model file under assets> <attach point>" : "trail <attach point> <attach point> <seconds> <color #RRGGBB> [<end color>] [add] [picture <file>]") +
                                         " [on <event>] [off <event>] [stay], at most " + std::to_string(kMaxImportEffects) + " of them");
             continue;
         }
@@ -178,7 +179,7 @@ ImportOptions readImportOptions(std::string_view source, const std::string& path
         if (e.find("scale <") != std::string::npos || e.find("texturesize <") != std::string::npos || e.find("lods on") != std::string::npos ||
             e.find("attach <") != std::string::npos || e.find("animations <") != std::string::npos || e.find("bone <") != std::string::npos ||
             e.find("spring <") != std::string::npos || e.find("springcollider <") != std::string::npos || e.find("springs on") != std::string::npos ||
-            e.find("effect <") != std::string::npos || e.find("trail <") != std::string::npos || e.find("material <") != std::string::npos)
+            e.find("effect <") != std::string::npos || e.find("trail <") != std::string::npos || e.find("hold <") != std::string::npos || e.find("material <") != std::string::npos)
             problems.push_back(e);
     return out;
 }

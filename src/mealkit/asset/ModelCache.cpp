@@ -880,6 +880,7 @@ bool ModelCache::finish(const std::string& path, Prepared& in, Model& out) {
     {
         std::vector<std::string> problems;
         model.effects = linkEffects(cooked.effects, model.attachPoints, model.skeleton, problems);
+        for (AttachedEffect& e : model.effects) e.models = this;
         for (const std::string& p : problems) MEALKIT_WARN("Model %s, effects: %s", path.c_str(), p.c_str());
     }
 
