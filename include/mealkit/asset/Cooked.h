@@ -41,6 +41,7 @@ struct CookedModel {
     std::vector<Vec3> hullPoints; // from the source vertices before optimization (determinism)
     ModelCollision collision;     // the sidecar's, resolved: the pack has no .import files
     std::vector<AttachPoint> attachPoints; // the sidecar's
+    std::vector<ImportEffect> effects;     // the sidecar's (kept only with attach points: they are at them)
     std::vector<std::string> animations;   // the sidecar's: files whose clips it plays too (not in clips: ModelCache reads each file once)
     f32 scale = 1.0f;                      // the sidecar's, already in every length here
     u32 bones = 0;                // skin joint count, also when the skin was dropped (budget)

@@ -33,6 +33,14 @@
 //   springcollider <x y z> <x y z> <radius> <joint>
 //                                   keeps what swings out of a capsule between two points (the same twice: a sphere), in meters in the joint's own frame
 //   springs off                     leaves out the spring bones of a VRM file
+//   effect <effect> <attach point> [on <event>] [off <event>] [stay]
+//                                   a particle effect (assets/effects/<effect>.fx) that stays at an attach point (asset/Attached.h). on, off: animation
+//                                   events (.anim "event" lines) that start and end it. Leaving the state whose event started it ends it too, unless
+//                                   there is "stay". Without "on" it always plays
+//   trail <attach point> <attach point> <seconds> <color> [<end color>] [add] [picture <file>] [on <event>] [off <event>] [stay]
+//                                   what a blade sweeps over between two attach points, for that long. Colors are #RRGGBB or #RRGGBBAA, the end color is
+//                                   the first one faded out without one. add: glows. picture: under assets, its top where the blade is now, its left
+//                                   side at the first point. A model without a skeleton has its attach points on itself (any word as the joint)
 // A texture file a glTF refers to can have its own "<picture>.import" with a texturesize line.
 namespace mealkit::asset {
 
@@ -79,6 +87,21 @@ struct ImportSpringCollider {
 };
 inline constexpr u32 kMaxImportSprings = 256; // of each, the same
 
+// An effect or trail line (asset/Attached.h)
+struct ImportEffect {
+    std::string effect;     // empty: a trail
+    std::string point, tip; // attach points; tip: a trail's other edge
+    std::string on, off;    // animation events; on empty: always
+    bool stay = false;      // stays on when the state whose event started it ends
+    // A trail
+    f32 seconds = 0.25f;
+    u32 color = 0xFFFFFFFFu, colorEnd = 0x00FFFFFFu; // RGBA8 as core Color: where the blade is, and at the trail's end
+    bool add = false;
+    std::string picture;
+    bool trail() const { return effect.empty(); }
+};
+inline constexpr u32 kMaxImportEffects = 32; // the same
+
 // The import lines of a sidecar (readModelCollision reads the others)
 struct ImportOptions {
     f32 scale = 1.0f;
@@ -90,6 +113,7 @@ struct ImportOptions {
     std::vector<ImportSpring> springs;
     std::vector<ImportSpringCollider> springColliders;
     bool fileSprings = true; // those of a VRM file
+    std::vector<ImportEffect> effects;
     bool isDefault() const { return scale == 1.0f && lods && textureSize == 0; }
 };
 ImportOptions readImportOptions(std::string_view text, const std::string& path, std::vector<std::string>& problems);

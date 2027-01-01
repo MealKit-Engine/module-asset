@@ -1382,6 +1382,7 @@ bool importModel(const std::string& path, CookedModel& model, TextureCompressor 
         if (makeLod(lods[1], 0.4f, 0.05f, lod2)) lods.push_back(std::move(lod2));
     }
     model.attachPoints = importing.attach;
+    model.effects = importing.effects;
     model.animations = importing.animations;
     model.scale = importing.scale;
     // The sidecar's collision choice, resolved against the bounds (no file: the convex hull)

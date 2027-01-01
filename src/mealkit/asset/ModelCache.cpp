@@ -853,6 +853,11 @@ bool ModelCache::finish(const std::string& path, Prepared& in, Model& out) {
     model.cloth = std::move(cooked.cloth);
     model.movedVertices = cooked.movedVertices;
     model.springs = std::move(cooked.springs);
+    {
+        std::vector<std::string> problems;
+        model.effects = linkEffects(cooked.effects, model.attachPoints, model.skeleton, problems);
+        for (const std::string& p : problems) MEALKIT_WARN("Model %s, effects: %s", path.c_str(), p.c_str());
+    }
 
     // Textures → materials → vertex material indices into the renderer tables
     std::vector<u32> textureIds(cooked.textures.size(), kNoTexture);
@@ -917,7 +922,7 @@ bool ModelCache::finish(const std::string& path, Prepared& in, Model& out) {
     model.kind = modelKind(path);
     if (model.skinned())
         MEALKIT_INFO("Model %s: %u triangles, skinned (%u joints, %zu clips)", path.c_str(), model.triangles[0], model.bones, model.clips.size());
-    else if (!model.deforms())
+    else if (!model.movedVertices && !model.springs.valid())
         MEALKIT_INFO("Model %s: %u triangles, %u LOD(s)%s", path.c_str(), model.triangles[0], model.lodCount,
                      model.lodCount > 1 ? "" : " (too simple to reduce)");
     if (model.vrm.valid())
