@@ -452,6 +452,27 @@ void readVrm1(const Json& vrm, const cgltf_data& data, VrmSource& out) {
     }
 }
 
+// VRMC_node_constraint: on the node that follows, also in a model that is no avatar
+void readConstraint(const Json& j, u32 node, VrmSource& out) {
+    const Json& list = j["constraint"];
+    for (const auto& [key, kind] : {std::pair{"rotation", ConstraintKind::Rotation}, std::pair{"roll", ConstraintKind::Roll}, std::pair{"aim", ConstraintKind::Aim}}) {
+        const Json& from = list[key];
+        if (from.kind != Json::Kind::Object) continue;
+        JointConstraint c;
+        c.joint = node;
+        c.source = static_cast<u32>(from["source"].index()); // none: out of range, left out with the others
+        c.kind = kind;
+        c.weight = std::clamp(from["weight"].real(1.0f), 0.0f, 1.0f);
+        const std::string& axis = from[kind == ConstraintKind::Aim ? "aimAxis" : "rollAxis"].text; // "PositiveX", "NegativeZ", "Y"
+        const f32 way = axis.rfind("Negative", 0) == 0 ? -1.0f : 1.0f;
+        const char last = axis.empty() ? 'X' : axis.back();
+        c.axis = {last == 'X' ? way : 0.0f, last == 'Y' ? way : 0.0f, last == 'Z' ? way : 0.0f};
+        out.constraints.push_back(c);
+        return;
+    }
+    out.problems.push_back("a node constraint is of an unknown kind (left out)");
+}
+
 } // namespace
 
 void readVrm(cgltf_data& data, VrmSource& out) {
@@ -473,6 +494,11 @@ void readVrm(cgltf_data& data, VrmSource& out) {
         if (!parse(text, springs)) out.problems.push_back("its spring bones are damaged (left out)");
         else readSprings1(springs, data, out);
     }
+    for (cgltf_size i = 0; i < data.nodes_count; ++i)
+        if (const char* text = extension(data.nodes[i].extensions, data.nodes[i].extensions_count, "VRMC_node_constraint")) {
+            if (Json j; parse(text, j)) readConstraint(j, static_cast<u32>(i), out);
+            else out.problems.push_back("a node constraint is damaged (left out)");
+        }
     for (VrmSource::Material& m : out.materials)
         for (i32* t : {&m.shade, &m.shift, &m.outlineWidth, &m.matcap, &m.rim})
             if (*t >= 0 && static_cast<cgltf_size>(*t) >= data.textures_count) *t = -1;

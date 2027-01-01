@@ -9,7 +9,7 @@ namespace {
 constexpr u32 kModelMagic = 0x444D4B4Du;  // "MKMD"
 constexpr u32 kCameraMagic = 0x434D4B4Du; // "MKMC"
 // Bumped when a layout below or a written struct changes (sizes are checked too, so a struct change without a bump still fails safely)
-constexpr u32 kModelVersion = 12; // 12: matcap, rim light, hair highlight and face shadow map; 11: spring bones; 10: VRM and toon materials; 9: every skin, up to 256 joints, animation files; 2: material notes, 3: surface shader name, 4: its parameter values, 5: texture paths, 6: morph targets and cloth, 7: pieces, 8: collision
+constexpr u32 kModelVersion = 13; // 13: joint constraints; 12: matcap, rim light, hair highlight and face shadow map; 11: spring bones; 10: VRM and toon materials; 9: every skin, up to 256 joints, animation files; 2: material notes, 3: surface shader name, 4: its parameter values, 5: texture paths, 6: morph targets and cloth, 7: pieces, 8: collision
 constexpr u32 kCameraVersion = 1;
 
 struct Writer {
@@ -102,6 +102,7 @@ std::string writeCookedModel(const CookedModel& m) {
         w.pod(j.inverseBind);
     }
     w.pod(m.skeleton.root);
+    w.array(m.skeleton.constraints);
     w.pod(static_cast<u32>(m.clips.size()));
     for (const AnimationClip& c : m.clips) {
         w.text(c.name);
@@ -235,6 +236,9 @@ bool readCookedModel(std::string_view bytes, CookedModel& m, std::string& error)
         m.skeleton.joints.push_back(std::move(j));
     }
     r.pod(m.skeleton.root);
+    r.array(m.skeleton.constraints);
+    for (const JointConstraint& c : m.skeleton.constraints)
+        if (c.joint >= m.skeleton.joints.size() || c.source >= m.skeleton.joints.size()) r.ok = false;
     r.pod(n);
     for (u32 i = 0; i < n && r.ok; ++i) {
         AnimationClip c;

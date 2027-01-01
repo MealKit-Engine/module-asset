@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mealkit/asset/Animation.h"
 #include "mealkit/asset/MeshData.h"
 #include "mealkit/asset/SpringBone.h"
 #include "mealkit/asset/Vrm.h"
@@ -30,6 +31,7 @@ struct VrmSource {
     };
     std::vector<Material> materials; // per glTF material, also for MToon in a file that is no VRM
     SpringBones springs; // joint, center: glTF nodes. Points: in the rest pose, model space
+    std::vector<JointConstraint> constraints; // joint, source: glTF nodes
     std::vector<std::string> problems; // English
 };
 

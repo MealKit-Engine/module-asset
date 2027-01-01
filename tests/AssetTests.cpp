@@ -836,6 +836,7 @@ struct GltfFile {
         Vec3 translation, scale{1, 1, 1};
         Quat rotation;
         i32 mesh = -1, skin = -1;
+        std::string extensions = {}; // JSON, without the braces around it
     };
     struct Skin {
         std::vector<u32> joints;
@@ -896,6 +897,7 @@ struct GltfFile {
             json += (n ? "," : "") + std::string("{\"name\":\"") + at.name + "\",\"translation\":" + list(at.translation) + ",\"scale\":" + list(at.scale) + ",\"rotation\":" + turn;
             if (at.mesh >= 0) json += ",\"mesh\":" + std::to_string(at.mesh);
             if (at.skin >= 0) json += ",\"skin\":" + std::to_string(at.skin);
+            if (!at.extensions.empty()) json += ",\"extensions\":{" + at.extensions + "}";
             std::string children;
             for (size_t c = 0; c < nodes.size(); ++c)
                 if (nodes[c].parent == static_cast<i32>(n)) children += (children.empty() ? "" : ",") + std::to_string(c);
@@ -1263,6 +1265,105 @@ GltfFile avatar(bool one) {
     return f;
 }
 
+// Joints that follow others (VRMC_node_constraint)
+TEST_CASE(asset, joint_constraints) {
+    const auto near = [](Quat a, Quat b) { return std::abs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w) > 1.0f - 1e-6f; };
+    const Quat restA = quatFromAxisAngle(normalize(Vec3{1, 2, 0.5f}), 0.7f), restB = quatFromAxisAngle(normalize(Vec3{-1, 0.3f, 2}), 1.1f);
+    asset::Skeleton s;
+    for (const auto& [name, parent, rest] : {std::tuple{"root", -1, asset::JointPose{{0, 1, 0}, restB, {1, 1, 1}}}, std::tuple{"source", 0, asset::JointPose{{1, 0, 0}, restA, {1, 1, 1}}},
+                                             std::tuple{"follower", 0, asset::JointPose{{-1, 0, 0}, restB, {1, 1, 1}}}, std::tuple{"after", 2, asset::JointPose{{0, 0.5f, 0}, restA, {1, 1, 1}}}}) {
+        s.joints.emplace_back();
+        s.joints.back().name = name;
+        s.joints.back().parent = parent;
+        s.joints.back().rest = rest;
+    }
+    using Kind = asset::ConstraintKind;
+    const auto run = [&](std::vector<asset::JointConstraint> list, std::vector<asset::JointPose>& pose) {
+        s.constraints = std::move(list);
+        const u32 left = asset::linkConstraints(s);
+        asset::constrainPose(s, pose);
+        return left;
+    };
+    const Quat turn = quatFromAxisAngle(normalize(Vec3{0.2f, 1, -0.4f}), 0.9f);
+    std::vector<asset::JointPose> rest, pose;
+    asset::restPose(s, rest);
+    // At rest nothing moves, whichever kind
+    for (const Kind kind : {Kind::Rotation, Kind::Roll}) {
+        pose = rest;
+        TEST_CHECK(run({{2, 1, kind, {0, 1, 0}, 1.0f}}, pose) == 0 && near(pose[2].rotation, restB));
+    }
+    // "after" follows a joint that follows, listed first
+    pose = rest, pose[1].rotation = restA * turn;
+    TEST_CHECK(run({{3, 2, Kind::Rotation, {}, 1.0f}, {2, 1, Kind::Rotation, {}, 1.0f}}, pose) == 0 && near(pose[2].rotation, restB * turn) && near(pose[3].rotation, restA * turn));
+    pose = rest, pose[1].rotation = restA * turn;
+    TEST_CHECK(run({{2, 1, Kind::Rotation, {}, 0.5f}}, pose) == 0 && near(pose[2].rotation, nlerp(restB, restB * turn, 0.5f)));
+    // The palette has them, the pose stays
+    std::vector<Mat4> followed, posed;
+    std::vector<asset::JointPose> before = rest;
+    before[1].rotation = restA * turn;
+    asset::jointMatrices(s, before, followed);
+    TEST_CHECK(near(before[2].rotation, restB));
+    asset::constrainPose(s, before);
+    s.constraints.clear();
+    asset::jointMatrices(s, before, posed);
+    f32 worst = 0.0f;
+    for (size_t j = 0; j < posed.size(); ++j)
+        for (int i = 0; i < 16; ++i) worst = std::max(worst, std::abs(posed[j].m[i / 4][i % 4] - followed[j].m[i / 4][i % 4]));
+    TEST_CHECK(worst < 1e-6f);
+    // Roll: the turn around the axis comes along, bending across it doesn't
+    const Quat around = quatFromAxisAngle({1, 0, 0}, 0.6f), across = quatFromAxisAngle({0, 1, 0}, 0.8f);
+    s.joints[1].rest.rotation = restB; // the same axes: the amount can be told
+    asset::restPose(s, rest);
+    pose = rest, pose[1].rotation = restB * around;
+    TEST_CHECK(run({{2, 1, Kind::Roll, {1, 0, 0}, 1.0f}}, pose) == 0 && near(pose[2].rotation, restB * around));
+    pose = rest, pose[1].rotation = restB * across;
+    TEST_CHECK(run({{2, 1, Kind::Roll, {1, 0, 0}, 1.0f}}, pose) == 0 && near(pose[2].rotation, restB));
+    // Aim: the axis points at the source, wherever that goes
+    pose = rest, pose[1].translation = {0.4f, 2, -1};
+    TEST_CHECK(run({{2, 1, Kind::Aim, {0, 0, -1}, 1.0f}}, pose) == 0 && length(rotate(pose[2].rotation, {0, 0, -1}) - normalize(pose[1].translation - pose[2].translation)) < 1e-4f);
+    // What can't work is left out: a circle, a joint that isn't there, one that follows itself, a second one, aiming at what it carries
+    TEST_CHECK(run({{2, 1, Kind::Rotation, {}, 1.0f}, {1, 2, Kind::Rotation, {}, 1.0f}}, pose) == 2);
+    TEST_CHECK(run({{2, 9, Kind::Rotation, {}, 1.0f}, {2, 2, Kind::Rotation, {}, 1.0f}, {2, 3, Kind::Aim, {1, 0, 0}, 1.0f}}, pose) == 3);
+    TEST_CHECK(run({{2, 1, Kind::Rotation, {}, 1.0f}, {2, 0, Kind::Rotation, {}, 1.0f}}, pose) == 1 && s.constraints[0].source == 1);
+
+    // From files: a plain model, and the same as a VRM 1.0, which is turned half around. The source is on no skin
+    const std::string dir = executableDirectory() + "/test_constraints";
+    TEST_CHECK(createDirectories(dir));
+    std::string error;
+    std::vector<Mat4> world[2];
+    for (const bool avatar : {false, true}) {
+        GltfFile f;
+        f.nodes.push_back({"body", -1, {0, 1, 0}, {1, 1, 1}, restA, -1, -1, {}});
+        f.nodes.push_back({"twist", 0, {0.5f, 0, 0}, {1, 1, 1}, {}, -1, -1, R"("VRMC_node_constraint":{"specVersion":"1.0","constraint":{"roll":{"source":3,"rollAxis":"X","weight":0.5}}})"});
+        f.nodes.push_back({"eye", 1, {0.5f, 0, 0}, {1, 1, 1}, restB, -1, -1, R"("VRMC_node_constraint":{"specVersion":"1.0","constraint":{"aim":{"source":3,"aimAxis":"NegativeZ"}}})"});
+        f.nodes.push_back({"arm", 0, {0.2f, 0.3f, 0.4f}, {1, 1, 1}, restB, -1, -1, {}});
+        f.nodes.push_back({"odd", 2, {0, 0.1f, 0}, {1, 1, 1}, {}, -1, -1, R"("VRMC_node_constraint":{"specVersion":"1.0","constraint":{"rotation":{}}})"});
+        GltfFile::Skin skin;
+        skin.joints = {0, 1, 2, 4};
+        skin.inverseBind.assign(4, Mat4::identity()); // only where the joints go is looked at
+        f.skins.push_back(skin);
+        const u32 mesh = f.addMesh({0, 1, 2, 3}, &skin, {{0, 1, 0}, {0.5f, 1, 0}, {1, 1, 0}, {1, 1.1f, 0}});
+        f.nodes.push_back({"mesh", -1, {}, {1, 1, 1}, {}, static_cast<i32>(mesh), 0, {}});
+        const Quat there = restB * turn;
+        f.clips = {{"move", {{3, true, {restB.x, restB.y, restB.z, restB.w, there.x, there.y, there.z, there.w}}}}};
+        if (avatar) f.more = R"(,"extensions":{"VRMC_vrm":{"specVersion":"1.0","humanoid":{"humanBones":{"hips":{"node":0}}}}})";
+        const std::string file = dir + (avatar ? "/avatar.vrm" : "/plain.gltf");
+        asset::CookedModel read, m;
+        TEST_CHECK(f.write(file) && asset::importModel(file, read, nullptr, error) && asset::readCookedModel(asset::writeCookedModel(read), m, error));
+        TEST_CHECK(m.skeleton.joints.size() == 5 && m.skeleton.constraints.size() == 2 && m.clips.size() == 1);
+        if (m.clips.empty()) return;
+        asset::samplePose(m.skeleton, m.clips[0], 1.0f, false, pose);
+        asset::jointMatrices(m.skeleton, pose, world[avatar]);
+        asset::CookedModel wrong = m;
+        wrong.skeleton.constraints[0].source = 50;
+        TEST_CHECK(!asset::readCookedModel(asset::writeCookedModel(wrong), read, error));
+    }
+    worst = 0.0f;
+    for (size_t j = 0; j < world[0].size(); ++j)
+        for (int i = 0; i < 16; ++i) worst = std::max(worst, std::abs(world[0][j].m[i / 4][i % 4] - world[1][j].m[i / 4][i % 4] * ((i / 4 + i % 4) % 2 ? -1.0f : 1.0f)));
+    TEST_CHECK(worst < 1e-5f);
+}
+
 // VRM 0.x and 1.0: the same hair in both files swings by the same numbers
 TEST_CASE(asset, vrm_springs) {
     const std::string dir = executableDirectory() + "/test_vrm_springs";
@@ -1435,6 +1536,17 @@ TEST_CASE(asset, vrm) {
     setProjectRoot(dir);
     {
         asset::ModelCache models;
+        {
+            // Moves in a file of their own, through the cache: turned like the avatar
+            GltfFile moves = avatar(true);
+            moves.meshes.clear(), moves.skins.clear(), moves.corners.clear(), moves.shapes.clear(), moves.more.clear();
+            moves.nodes.resize(4);
+            moves.clips[0].first = "made apart";
+            TEST_CHECK(moves.write(dir + "/assets/moves.gltf") && avatar(true).write(dir + "/assets/moving.vrm") && writeTextFile(dir + "/assets/moving.vrm.import", "@format import 1\nanimations moves.gltf\n"));
+            const asset::Model* moving = models.get("moving.vrm");
+            const asset::AnimationClip* apart = moving ? asset::findClip(moving->clips, "made apart") : nullptr;
+            TEST_CHECK(apart && apart->sharedTurned);
+        }
         const asset::Model* model = models.get("one.vrm");
         TEST_CHECK(model && model->vrm.valid());
         if (model) {
