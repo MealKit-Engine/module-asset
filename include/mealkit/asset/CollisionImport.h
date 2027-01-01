@@ -4,6 +4,7 @@
 
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 // What a model collides with, from the sidecar next to it: "<model file>.import" (models/crate.glb.import), written by MkRender or by hand.
@@ -22,8 +23,10 @@
 //   attach <name> <x y z> <rotation x y z> <joint>
 //                                   a named place on a joint where something is held or worn: meters and degrees in the joint's own frame. The joint's
 //                                   name is the rest of the line (asset/Animation.h attachPlace)
-//   animations <file>               a glTF file (path under assets, the rest of the line) whose clips this model plays too: its joints have the same
-//                                   names (asset/Animation.h shareClips). One line per file; the model's own clips and earlier files win a shared name
+//   animations <file>               a glTF file (path under assets, the rest of the line) whose clips this model plays too, fitted when the
+//                                   skeletons differ (asset/Animation.h shareClips). One line per file; the model's own clips and earlier files win a shared name
+//   bone <human bone> <joint>       which joint (the rest of the line, or none) is hips, spine, leftUpperArm ... (the names of VRM 1.0), where the names
+//                                   don't say it (asset/Retarget.h). Also in the sidecar of an animation file
 //   spring <stiffness> <drag> <gravity> <radius> <joint>
 //                                   the joint (the rest of the line) and all below it swing: hair, tails, skirts (asset/SpringBone.h). Stiffness and
 //                                   gravity in m/s (about 0.5 loose .. 4 stiff, 0 .. 1), drag 0..1, radius in meters. A later line wins a shared joint
@@ -83,6 +86,7 @@ struct ImportOptions {
     u32 textureSize = 0; // 0: as in the file
     std::vector<AttachPoint> attach;
     std::vector<std::string> animations;
+    std::vector<std::pair<std::string, std::string>> bones; // human bone, joint
     std::vector<ImportSpring> springs;
     std::vector<ImportSpringCollider> springColliders;
     bool fileSprings = true; // those of a VRM file

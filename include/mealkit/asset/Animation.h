@@ -47,8 +47,10 @@ struct Skeleton {
         i32 parent = -1;     // index within joints (parents come first), -1 = root
         JointPose rest;      // rest pose (joints without animation use this)
         Mat4 inverseBind;    // glTF inverse bind matrix (converted to the row vector convention)
+        Vec3 tip;            // where what it moves lies, in its own frame: a limb without a next joint points there. 0: moves nothing
     };
     std::vector<Joint> joints;
+    std::vector<i16> human; // per bone of asset/Retarget.h its joint, -1: none. Empty: not a human
     Mat4 root = Mat4::identity(); // node transform above the root joint (glTF space, row vectors)
     std::vector<JointConstraint> constraints; // in the order they are applied (linkConstraints)
     bool valid() const { return !joints.empty(); }
@@ -67,6 +69,7 @@ struct AnimationClip {
     u32 sharedCount = 0;           // joints of the file
     f32 sharedScale = 1.0f;        // the file's lengths to the model's
     bool sharedTurned = false;     // the file looks the other way (half a turn about y)
+    bool fitted = false;           // made for this skeleton from a file's clip for another one (asset/Retarget.h): shared is this model's own
 
     bool hasPoses(u32 jointCount) const {
         return frames > 0 && (shared ? sharedJoints.size() == jointCount && shared->poses.size() >= static_cast<size_t>(frames) * sharedCount
@@ -89,15 +92,15 @@ struct AnimationClip {
     const JointPose* frame(u32 f, u32 jointCount) const { return &poses[static_cast<size_t>(f) * jointCount]; }
 };
 
-// What an animation file gives: clips for every model whose joints have the same names (<model>.import "animations <file>")
+// What an animation file gives: clips for every model with the same skeleton or another human one (<model>.import "animations <file>")
 struct AnimationFile {
     Skeleton skeleton;
     std::vector<AnimationClip> clips;
     f32 scale = 1.0f; // its own import scale, already in the lengths above
     bool turned = false; // a VRM 1.0 avatar, turned by the import
 };
-// Adds the file's clips to a model's: joints go by name, ones the clip doesn't move or the file doesn't have stay at the model's rest pose, and a
-// clip whose name is taken is left out. scale: the model's import scale. Returns how many were added; problems (English): what doesn't fit.
+// Adds the file's clips to a model's. The same skeleton: joints go by name, ones the clip doesn't move or the file doesn't have stay at the model's rest
+// pose. Two humans with other names, axes or proportions: fitted (asset/Retarget.h). A clip whose name is taken is left out. scale: the model's import scale. Returns how many were added; problems (English): what doesn't fit.
 // turned: the model is a VRM 1.0, which the import turned half around. Its animation files look the way it did in its own file, so their clips turn with it
 u32 shareClips(const std::shared_ptr<const AnimationFile>& file, const Skeleton& skeleton, f32 scale, std::vector<AnimationClip>& clips,
                std::vector<std::string>& problems, bool turned = false);

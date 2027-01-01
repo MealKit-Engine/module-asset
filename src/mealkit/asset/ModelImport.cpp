@@ -3,6 +3,7 @@
 #include "mealkit/asset/Cooked.h"
 #include "mealkit/asset/Deform.h"
 #include "mealkit/asset/ModelCache.h"
+#include "mealkit/asset/Retarget.h"
 #include "VrmImport.h"
 
 #if MEALKIT_ASSET_IMPORT
@@ -696,9 +697,89 @@ AnimationClip bakeClip(const cgltf_animation& anim, const SkinState& state, cons
     return clip;
 }
 
+// Skeleton::Joint::tip: from the vertices a joint moves most, seen from the joint: where their middle is, or the way a long shape (an arm) goes
+void findTips(const cgltf_data& data, const std::vector<const cgltf_node*>& nodes, Skeleton& skeleton) {
+    std::unordered_map<const cgltf_node*, size_t> index;
+    for (size_t j = 0; j < nodes.size(); ++j)
+        if (nodes[j]) index.emplace(nodes[j], j);
+    struct Cloud {
+        f64 count = 0.0, at[3] = {}, by[3][3] = {}; // sums of places and of their products
+    };
+    std::vector<Cloud> clouds(nodes.size());
+    for (cgltf_size n = 0; n < data.nodes_count; ++n) {
+        const cgltf_node& node = data.nodes[n];
+        if (!node.mesh || !node.skin) continue;
+        std::vector<Mat4> binds(node.skin->joints_count, Mat4::identity());
+        for (size_t i = 0; i < binds.size() && node.skin->inverse_bind_matrices; ++i) {
+            f32 m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+            cgltf_accessor_read_float(node.skin->inverse_bind_matrices, i, m, 16);
+            binds[i] = fromGltf(m);
+        }
+        for (cgltf_size p = 0; p < node.mesh->primitives_count; ++p) {
+            const cgltf_primitive& prim = node.mesh->primitives[p];
+            const cgltf_accessor *places = nullptr, *joints = nullptr, *weights = nullptr;
+            for (cgltf_size a = 0; a < prim.attributes_count; ++a) {
+                if (prim.attributes[a].index != 0) continue;
+                if (prim.attributes[a].type == cgltf_attribute_type_position) places = prim.attributes[a].data;
+                if (prim.attributes[a].type == cgltf_attribute_type_joints) joints = prim.attributes[a].data;
+                if (prim.attributes[a].type == cgltf_attribute_type_weights) weights = prim.attributes[a].data;
+            }
+            for (cgltf_size v = 0; places && joints && weights && v < places->count; ++v) {
+                cgltf_uint j[4] = {};
+                f32 w[4] = {}, at[3] = {};
+                cgltf_accessor_read_uint(joints, v, j, 4);
+                cgltf_accessor_read_float(weights, v, w, 4);
+                const size_t k = static_cast<size_t>(std::max_element(w, w + 4) - w);
+                if (w[k] < 0.5f || j[k] >= binds.size()) continue;
+                const auto found = index.find(node.skin->joints[j[k]]);
+                if (found == index.end()) continue;
+                cgltf_accessor_read_float(places, v, at, 3);
+                const auto& m = binds[j[k]].m;
+                Cloud& c = clouds[found->second];
+                f64 local[3];
+                for (int k2 = 0; k2 < 3; ++k2) local[k2] = at[0] * m[0][k2] + at[1] * m[1][k2] + at[2] * m[2][k2] + m[3][k2];
+                c.count += 1.0;
+                for (int r = 0; r < 3; ++r) {
+                    c.at[r] += local[r];
+                    for (int k2 = 0; k2 < 3; ++k2) c.by[r][k2] += local[r] * local[k2];
+                }
+            }
+        }
+    }
+    for (size_t j = 0; j < clouds.size(); ++j) {
+        const Cloud& c = clouds[j];
+        if (c.count < 1.0) continue;
+        f64 spread[3][3], all = 0.0;
+        for (int r = 0; r < 3; ++r)
+            for (int k = 0; k < 3; ++k) spread[r][k] = c.by[r][k] / c.count - c.at[r] * c.at[k] / (c.count * c.count);
+        for (int r = 0; r < 3; ++r) all += spread[r][r];
+        const Vec3 middle{static_cast<f32>(c.at[0] / c.count), static_cast<f32>(c.at[1] / c.count), static_cast<f32>(c.at[2] / c.count)};
+        Vec3 way = normalize(middle);
+        f32 along = 0.0f;
+        for (int i = 0; i < 32; ++i) { // the longest axis
+            const auto row = [&](int r) { return static_cast<f32>((spread[r][0] * way.x + spread[r][1] * way.y + spread[r][2] * way.z) / std::max(all, 1e-30)); };
+            const Vec3 next{row(0), row(1), row(2)};
+            along = length(next);
+            if (along > 1e-6f) way = normalize(next);
+        }
+        skeleton.joints[j].tip = along > 0.75f && dot(way, middle) > 0.0f ? way * length(middle) : middle;
+    }
+}
+
+// Skeleton::human: from the file's VRM part, the joints' names and the sidecar
+void findHuman(const std::string& path, const std::vector<std::pair<std::string, u32>>& bones, const cgltf_data& data, const ImportOptions& importing,
+               const std::vector<const cgltf_node*>& nodes, Skeleton& skeleton) {
+    std::vector<std::pair<std::string, i32>> known;
+    for (const auto& [bone, node] : bones)
+        if (const auto at = std::find(nodes.begin(), nodes.end(), &data.nodes[node]); at != nodes.end()) known.emplace_back(bone, static_cast<i32>(at - nodes.begin()));
+    std::vector<std::string> problems;
+    mapHumanBones(skeleton, known, importing.bones, problems);
+    for (const std::string& p : problems) MEALKIT_WARN("%s%s: %s", path.c_str(), kImportSuffix, p.c_str());
+}
+
 // A file without meshes: the clips of its animated nodes, for other models (<model>.import "animations <file>"). Cameras are asset/Cutscene.h's.
 // false: nothing moves. An import scale isn't for these files: the model that uses them has one
-bool importClips(const cgltf_data& data, CookedModel& model) {
+bool importClips(const std::string& path, const cgltf_data& data, const ImportOptions& importing, CookedModel& model) {
     std::vector<const cgltf_node*> wanted;
     for (cgltf_size s = 0; s < data.skins_count; ++s) wanted.insert(wanted.end(), data.skins[s].joints, data.skins[s].joints + data.skins[s].joints_count);
     const auto camera = [](const cgltf_node& n) {
@@ -715,7 +796,31 @@ bool importClips(const cgltf_data& data, CookedModel& model) {
     model = {};
     if (!moves) return false;
     SkinState state;
-    buildSkeleton(wanted, state.nodes, model.skeleton);
+    // Without a skin only the moving nodes are known. Which bones of a human they are, and how it stands, takes the others too: all below the armature,
+    // or below the first node where there is none
+    const std::vector<const cgltf_node*> moving = wanted;
+    for (const bool first : {false, true}) {
+        if (data.skins_count) break;
+        std::unordered_set<const cgltf_node*> in;
+        const auto add = [&](const auto& self, const cgltf_node* n) -> void {
+            if (n->mesh || n->camera || n->light || !in.insert(n).second) return;
+            wanted.push_back(n);
+            for (cgltf_size c = 0; c < n->children_count; ++c) self(self, n->children[c]);
+        };
+        wanted = moving;
+        for (const cgltf_node* n : moving) {
+            while (n->parent && (first || n->parent->parent)) n = n->parent;
+            add(add, n);
+        }
+        buildSkeleton(wanted, state.nodes, model.skeleton);
+        findHuman(path, humanBones(data), data, importing, state.nodes, model.skeleton);
+        if (!model.skeleton.human.empty()) break;
+        wanted = moving;
+    }
+    if (model.skeleton.human.empty()) {
+        buildSkeleton(wanted, state.nodes, model.skeleton);
+        if (data.skins_count) findHuman(path, humanBones(data), data, importing, state.nodes, model.skeleton);
+    }
     if (state.nodes.size() > 0x7FFF) return false; // AnimationClip::sharedJoints
     model.bones = static_cast<u32>(state.nodes.size());
     for (cgltf_size a = 0; a < data.animations_count; ++a) {
@@ -960,7 +1065,7 @@ void turnAround(MeshData& mesh, std::vector<MorphTarget>& morphs, Skeleton& skel
     for (Vertex& v : mesh.vertices) turn(v.position), turn(v.normal);
     for (MorphTarget& t : morphs)
         for (MorphDelta& d : t.deltas) turn(d.position), turn(d.normal);
-    for (Skeleton::Joint& j : skeleton.joints) j.rest = AnimationClip::turned(j.rest), turnMatrix(j.inverseBind);
+    for (Skeleton::Joint& j : skeleton.joints) j.rest = AnimationClip::turned(j.rest), turnMatrix(j.inverseBind), turn(j.tip);
     turnMatrix(skeleton.root);
     for (JointConstraint& c : skeleton.constraints) turn(c.axis);
     for (AnimationClip& c : clips)
@@ -1044,7 +1149,7 @@ bool importModel(const std::string& path, CookedModel& model, TextureCompressor 
     }
 
     if (data->meshes_count == 0) {
-        const bool clips = importClips(*data, model);
+        const bool clips = importClips(path, *data, importing, model);
         cgltf_free(data);
         model.fileHash = fileHash.value;
         if (!clips) error = "no triangle meshes";
@@ -1070,6 +1175,8 @@ bool importModel(const std::string& path, CookedModel& model, TextureCompressor 
         std::string why;
         if (readSkins(path, *data, vrm.constraints, skinState, model.skeleton, why)) {
             model.bones = static_cast<u32>(model.skeleton.joints.size());
+            findTips(*data, skinState.nodes, model.skeleton);
+            findHuman(path, vrm.bones, *data, importing, skinState.nodes, model.skeleton);
             addConstraints(*data, skinState, vrm.constraints, model.skeleton);
             if (const u32 left = linkConstraints(model.skeleton)) MEALKIT_WARN("Model %s: %u joint constraint(s) can't work (left out)", path.c_str(), left);
             for (cgltf_size a = 0; a < data->animations_count; ++a)

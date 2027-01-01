@@ -13,6 +13,7 @@
 #include "mealkit/core/Random.h"
 #include "mealkit/asset/MaterialInstance.h"
 #include "mealkit/asset/Animation.h"
+#include "mealkit/asset/Retarget.h"
 #if MEALKIT_TEST_FRONT // front end (bug reports, audio): not in the Linux/macOS headless build
 #include "mealkit/platform/ProcessPool.h"
 #endif
@@ -1204,6 +1205,214 @@ TEST_CASE(asset, shared_animations) {
         while (models.pending()) models.pump(1000.0);
         const asset::Model *one = models.view("models/a.gltf"), *two = models.view("models/b.gltf");
         TEST_CHECK(one && two && one->clips.size() == 2 && two->clips.size() == 2 && one->clips[0].shared && one->clips[0].shared == two->clips[0].shared);
+    }
+    setProjectRoot(project);
+}
+
+// ---------------------------------------------------------------- Retargeting (asset/Retarget.h)
+
+// Joints as "name parent": a skeleton that only has names
+asset::Skeleton named(std::initializer_list<std::pair<const char*, i32>> joints) {
+    asset::Skeleton s;
+    for (const auto& [name, parent] : joints) {
+        asset::Skeleton::Joint j;
+        j.name = name;
+        j.parent = parent;
+        s.joints.push_back(j);
+    }
+    return s;
+}
+std::string bonesOf(const asset::Skeleton& s, std::initializer_list<const char*> bones) {
+    std::string out;
+    for (const char* b : bones) {
+        const i32 at = s.human.empty() ? -1 : s.human[static_cast<size_t>(asset::humanBoneNamed(b))];
+        out += (out.empty() ? "" : "|") + (at < 0 ? std::string("-") : s.joints[static_cast<size_t>(at)].name);
+    }
+    return out;
+}
+
+TEST_CASE(asset, human_bone_names) {
+    std::vector<std::string> problems;
+    const auto guessed = [&](asset::Skeleton s, std::initializer_list<const char*> bones) {
+        asset::mapHumanBones(s, {}, {}, problems);
+        return bonesOf(s, bones);
+    };
+    const auto trunk = {"hips", "spine", "chest", "upperChest", "neck", "head"};
+    const auto left = {"leftShoulder", "leftUpperArm", "leftLowerArm", "leftHand", "leftUpperLeg", "leftLowerLeg", "leftFoot", "leftToes"};
+    const asset::Skeleton mixamo = named({{"mixamorig:Hips", -1}, {"mixamorig:Spine", 0}, {"mixamorig:Spine1", 1}, {"mixamorig:Spine2", 2}, {"mixamorig:Neck", 3}, {"mixamorig:Head", 4}, {"mixamorig:HeadTop_End", 5},
+        {"mixamorig:LeftShoulder", 3}, {"mixamorig:LeftArm", 7}, {"mixamorig:LeftForeArm", 8}, {"mixamorig:LeftHand", 9}, {"mixamorig:LeftHandThumb1", 10}, {"mixamorig:LeftHandThumb2", 11}, {"mixamorig:LeftHandThumb3", 12},
+        {"mixamorig:LeftHandThumb4", 13}, {"mixamorig:LeftHandPinky1", 10}, {"mixamorig:RightShoulder", 3}, {"mixamorig:RightArm", 16}, {"mixamorig:LeftUpLeg", 0}, {"mixamorig:LeftLeg", 18}, {"mixamorig:LeftFoot", 19},
+        {"mixamorig:LeftToeBase", 20}, {"mixamorig:RightUpLeg", 0}, {"mixamorig:RightLeg", 22}});
+    TEST_CHECK(guessed(mixamo, trunk) == "mixamorig:Hips|mixamorig:Spine|mixamorig:Spine1|mixamorig:Spine2|mixamorig:Neck|mixamorig:Head");
+    TEST_CHECK(guessed(mixamo, left) == "mixamorig:LeftShoulder|mixamorig:LeftArm|mixamorig:LeftForeArm|mixamorig:LeftHand|mixamorig:LeftUpLeg|mixamorig:LeftLeg|mixamorig:LeftFoot|mixamorig:LeftToeBase");
+    TEST_CHECK(guessed(mixamo, {"leftThumbMetacarpal", "leftThumbProximal", "leftThumbDistal", "leftLittleProximal", "rightLowerLeg", "rightHand"}) ==
+               "mixamorig:LeftHandThumb1|mixamorig:LeftHandThumb2|mixamorig:LeftHandThumb3|mixamorig:LeftHandPinky1|mixamorig:RightLeg|-");
+    // Rigify's deform bones: the spine is hips, trunk, neck and head; limbs are in two halves
+    const asset::Skeleton rigify = named({{"DEF-spine", -1}, {"DEF-spine.001", 0}, {"DEF-spine.002", 1}, {"DEF-spine.003", 2}, {"DEF-spine.004", 3}, {"DEF-spine.005", 4}, {"DEF-spine.006", 5}, {"DEF-pelvis.L", 0},
+        {"DEF-shoulder.L", 3}, {"DEF-upper_arm.L", 8}, {"DEF-upper_arm.L.001", 9}, {"DEF-forearm.L", 10}, {"DEF-forearm.L.001", 11}, {"DEF-hand.L", 12}, {"DEF-f_index.01.L", 13}, {"DEF-thumb.01.L", 13},
+        {"DEF-shoulder.R", 3}, {"DEF-upper_arm.R", 16}, {"DEF-thigh.L", 0}, {"DEF-thigh.L.001", 18}, {"DEF-shin.L", 19}, {"DEF-foot.L", 20}, {"DEF-toe.L", 21}, {"DEF-thigh.R", 0}});
+    TEST_CHECK(guessed(rigify, trunk) == "DEF-spine|DEF-spine.001|DEF-spine.002|DEF-spine.003|DEF-spine.004|DEF-spine.006");
+    TEST_CHECK(guessed(rigify, left) == "DEF-shoulder.L|DEF-upper_arm.L|DEF-forearm.L|DEF-hand.L|DEF-thigh.L|DEF-shin.L|DEF-foot.L|DEF-toe.L");
+    TEST_CHECK(guessed(rigify, {"leftIndexProximal", "leftIndexIntermediate"}) == "DEF-f_index.01.L|-");
+    const asset::Skeleton unreal = named({{"root", -1}, {"pelvis", 0}, {"spine_01", 1}, {"spine_02", 2}, {"spine_03", 3}, {"spine_04", 4}, {"spine_05", 5}, {"neck_01", 6}, {"neck_02", 7}, {"head", 8}, {"clavicle_l", 6},
+        {"upperarm_l", 10}, {"upperarm_twist_01_l", 11}, {"lowerarm_l", 11}, {"hand_l", 13}, {"index_metacarpal_l", 14}, {"index_01_l", 15}, {"clavicle_r", 6}, {"upperarm_r", 17}, {"thigh_l", 1}, {"calf_l", 19},
+        {"foot_l", 20}, {"ball_l", 21}, {"thigh_r", 1}, {"ik_hand_l", 0}});
+    TEST_CHECK(guessed(unreal, trunk) == "pelvis|spine_01|spine_03|spine_05|neck_01|head" && guessed(unreal, left) == "clavicle_l|upperarm_l|lowerarm_l|hand_l|thigh_l|calf_l|foot_l|ball_l");
+    TEST_CHECK(guessed(unreal, {"leftIndexProximal"}) == "index_01_l");
+    const asset::Skeleton vroid = named({{"Root", -1}, {"J_Bip_C_Hips", 0}, {"J_Bip_C_Spine", 1}, {"J_Bip_C_Chest", 2}, {"J_Bip_C_UpperChest", 3}, {"J_Bip_C_Neck", 4}, {"J_Bip_C_Head", 5}, {"J_Sec_Hair1_01", 6},
+        {"J_Bip_L_Shoulder", 4}, {"J_Bip_L_UpperArm", 8}, {"J_Bip_L_LowerArm", 9}, {"J_Bip_L_Hand", 10}, {"J_Bip_L_Little1", 11}, {"J_Bip_R_UpperArm", 4}, {"J_Bip_L_UpperLeg", 1}, {"J_Bip_L_LowerLeg", 14},
+        {"J_Bip_L_Foot", 15}, {"J_Bip_L_ToeBase", 16}, {"J_Bip_R_UpperLeg", 1}});
+    TEST_CHECK(guessed(vroid, trunk) == "J_Bip_C_Hips|J_Bip_C_Spine|J_Bip_C_Chest|J_Bip_C_UpperChest|J_Bip_C_Neck|J_Bip_C_Head");
+    TEST_CHECK(guessed(vroid, left) == "J_Bip_L_Shoulder|J_Bip_L_UpperArm|J_Bip_L_LowerArm|J_Bip_L_Hand|J_Bip_L_UpperLeg|J_Bip_L_LowerLeg|J_Bip_L_Foot|J_Bip_L_ToeBase");
+    const asset::Skeleton max = named({{"Bip001", -1}, {"Bip001 Pelvis", 0}, {"Bip001 Spine", 1}, {"Bip001 Spine1", 2}, {"Bip001 Neck", 3}, {"Bip001 Head", 4}, {"Bip001 L Clavicle", 4}, {"Bip001 L UpperArm", 6},
+        {"Bip001 L Forearm", 7}, {"Bip001 L Hand", 8}, {"Bip001 L Finger0", 9}, {"Bip001 L Finger01", 10}, {"Bip001 L Finger1", 9}, {"Bip001 R UpperArm", 4}, {"Bip001 L Thigh", 1}, {"Bip001 L Calf", 14}, {"Bip001 L Foot", 15},
+        {"Bip001 L Toe0", 16}, {"Bip001 R Thigh", 1}});
+    TEST_CHECK(guessed(max, left) == "Bip001 L Clavicle|Bip001 L UpperArm|Bip001 L Forearm|Bip001 L Hand|Bip001 L Thigh|Bip001 L Calf|Bip001 L Foot|Bip001 L Toe0");
+    TEST_CHECK(guessed(max, {"hips", "leftThumbProximal", "leftThumbDistal", "leftIndexProximal"}) == "Bip001 Pelvis|Bip001 L Finger0|Bip001 L Finger01|Bip001 L Finger1");
+    const asset::Skeleton mmd = named({{"センター", -1}, {"上半身", 0}, {"上半身2", 1}, {"首", 2}, {"頭", 3}, {"左肩", 2}, {"左腕", 5}, {"左腕捩", 6}, {"左ひじ", 7}, {"左手首", 8}, {"左人指１", 9}, {"右腕", 2}, {"下半身", 0},
+        {"左足", 12}, {"左ひざ", 13}, {"左足首", 14}, {"左つま先", 15}, {"右足", 12}, {"左足ＩＫ", 0}});
+    TEST_CHECK(guessed(mmd, trunk) == "下半身|上半身|上半身2|-|首|頭" && guessed(mmd, left) == "左肩|左腕|左ひじ|左手首|左足|左ひざ|左足首|左つま先" && guessed(mmd, {"leftIndexProximal"}) == "左人指１");
+    // The sample hero, a name in front of every joint, one joint per limb, and what is no human
+    const asset::Skeleton hero = named({{"root", -1}, {"Pelvis", 0}, {"Chest", 0}, {"Head", 0}, {"UpperArmL", 0}, {"LowerArmL", 0}, {"UpperArmR", 0}, {"ThighL", 0}, {"ShinL", 0}, {"ThighR", 0}});
+    TEST_CHECK(guessed(hero, {"hips", "spine", "chest", "head", "leftUpperArm", "leftLowerArm", "leftUpperLeg", "leftLowerLeg"}) == "Pelvis|-|Chest|Head|UpperArmL|LowerArmL|ThighL|ShinL");
+    TEST_CHECK(guessed(named({{"Mina_Hips", -1}, {"Mina_Spine", 0}, {"Mina_Head", 1}, {"Mina_Arm_L", 1}, {"Mina_Arm_R", 1}, {"Mina_Leg_L", 0}, {"Mina_Leg_R", 0}}), {"hips", "spine", "head", "leftUpperArm", "rightUpperLeg"}) ==
+               "Mina_Hips|Mina_Spine|Mina_Head|Mina_Arm_L|Mina_Leg_R");
+    asset::Skeleton dog = named({{"body", -1}, {"neck", 0}, {"head", 1}, {"tail", 0}, {"wheel_L", 0}});
+    asset::mapHumanBones(dog, {}, {}, problems);
+    TEST_CHECK(dog.human.empty() && problems.empty());
+
+    // Lines of the sidecar on top, and what the file says itself instead of the names
+    asset::Skeleton odd = named({{"a", -1}, {"b", 0}, {"c d", 1}, {"head", 1}});
+    asset::mapHumanBones(odd, {}, {{"hips", "a"}, {"leftUpperArm", "c d"}, {"tail", "b"}, {"spine", "x"}, {"head", "none"}}, problems);
+    TEST_CHECK(problems.size() == 2 && bonesOf(odd, {"hips", "spine", "leftUpperArm", "head"}) == "a|-|c d|-");
+    asset::mapHumanBones(odd, {{"hips", 1}, {"head", 3}, {"leftUpperLeg", 2}, {"rightUpperLeg", 0}}, {}, problems);
+    TEST_CHECK(bonesOf(odd, {"hips", "head", "leftUpperLeg", "rightUpperLeg"}) == "b|head|c d|a");
+    problems.clear();
+    const asset::ImportOptions options = asset::readImportOptions("@format import 1\nbone hips my  hip bone\nbone tail x\nbone head\nbone leftFoot none\n", "x", problems);
+    TEST_CHECK(options.bones.size() == 2 && options.bones[0].second == "my  hip bone" && options.bones[1].second == "none" && problems.size() == 2);
+
+    // Joints by another skeleton's names, for .anim files
+    asset::Skeleton s = hero, m = mixamo;
+    asset::mapHumanBones(s, {}, {}, problems), asset::mapHumanBones(m, {}, {}, problems);
+    TEST_CHECK(asset::findJoint(s, "hips") == 1 && asset::findJoint(s, "spine") == 2 && asset::findJoint(s, "mixamorig:LeftLeg") == 8 && asset::findJoint(s, "leg.L") == 7 && asset::findJoint(s, "hand.L") < 0 && asset::findJoint(s, "tail") < 0);
+    TEST_CHECK(asset::findJoint(m, "chest") == 2 && asset::findJoint(m, "upperChest") == 3 && asset::findJoint(m, "upper_arm.R") == 17 && asset::findJoint(hero, "hips") < 0);
+}
+
+// The same person in two rigs: `plain` stands with hanging arms, its axes along the model's. `posed` stands in a T pose, twice as large, each joint
+// turned its own way, looking the other way, its arms with a joint between. Names as in Blender and in VRoid
+TEST_CASE(asset, retarget) {
+    const std::string dir = executableDirectory() + "/test_retarget", assets = dir + "/assets/";
+    TEST_CHECK(createDirectories(assets + "models"));
+    struct Joint {
+        const char *name, *other;
+        i32 parent;
+        Vec3 at;      // plain's, in the model
+        Vec3 tpose;   // posed's, before it is turned and enlarged
+    };
+    // A file of MealKit's: looking along -z in glTF, left at -x
+    static constexpr u32 kCount = 14;
+    const Joint body[kCount] = {{"hips", "J_Bip_C_Hips", -1, {0, 1, 0}, {0, 1, 0}}, {"spine", "J_Bip_C_Spine", 0, {0, 1.2f, 0}, {0, 1.2f, 0}}, {"head", "J_Bip_C_Head", 1, {0, 1.6f, 0}, {0, 1.6f, 0}},
+        {"upper_arm.L", "J_Bip_L_UpperArm", 1, {-0.2f, 1.5f, 0}, {-0.2f, 1.5f, 0}}, {"forearm.L", "J_Bip_L_LowerArm", 3, {-0.2f, 1.2f, 0}, {-0.5f, 1.5f, 0}}, {"hand.L", "J_Bip_L_Hand", 4, {-0.2f, 0.95f, 0}, {-0.75f, 1.5f, 0}},
+        {"upper_arm.R", "J_Bip_R_UpperArm", 1, {0.2f, 1.5f, 0}, {0.2f, 1.5f, 0}}, {"forearm.R", "J_Bip_R_LowerArm", 6, {0.2f, 1.2f, 0}, {0.5f, 1.5f, 0}},
+        {"thigh.L", "J_Bip_L_UpperLeg", 0, {-0.1f, 0.9f, 0}, {-0.1f, 0.9f, 0}}, {"shin.L", "J_Bip_L_LowerLeg", 8, {-0.1f, 0.5f, 0}, {-0.1f, 0.5f, 0}}, {"foot.L", "J_Bip_L_Foot", 9, {-0.1f, 0.1f, 0}, {-0.1f, 0.1f, 0}},
+        {"toe.L", "J_Bip_L_ToeBase", 10, {-0.1f, 0, -0.15f}, {-0.1f, 0, -0.15f}}, {"thigh.R", "J_Bip_R_UpperLeg", 0, {0.1f, 0.9f, 0}, {0.1f, 0.9f, 0}}, {"foot.R", "J_Bip_R_Foot", 12, {0.1f, 0.1f, 0}, {0.1f, 0.1f, 0}}};
+    GltfFile moves, avatar;
+    moves.nodes.push_back({"rig", -1, {}, {1, 1, 1}, {}, -1, -1}), avatar.nodes = moves.nodes;
+    for (u32 j = 0; j < kCount; ++j) { // node j + 1
+        const Joint& b = body[j];
+        moves.nodes.push_back({b.name, b.parent + 1, b.parent >= 0 ? b.at - body[b.parent].at : b.at, {1, 1, 1}, {}, -1, -1});
+        const auto turned = [&](i32 k) { return quatFromAxisAngle(normalize(Vec3{1, static_cast<f32>(k % 3) - 1.0f, 0.5f}), 0.7f * static_cast<f32>(k + 1)); }; // in the model
+        const auto place = [&](i32 k) { const Vec3 p = body[k].tpose * 2.0f; return Vec3{-p.x, p.y, -p.z}; };
+        const Quat own = turned(static_cast<i32>(j)), up = b.parent >= 0 ? turned(b.parent) : Quat{}, toUp{-up.x, -up.y, -up.z, up.w};
+        avatar.nodes.push_back({b.other, b.parent + 1, rotate(toUp, place(static_cast<i32>(j)) - (b.parent >= 0 ? place(b.parent) : Vec3{})), {1, 1, 1}, toUp * own, -1, -1});
+    }
+    avatar.nodes.push_back({"J_Sec_Hair", 3, {0, 0.1f, 0}, {1, 1, 1}, {}, -1, -1});
+    GltfFile::Skin skin;
+    std::vector<u32> triangles;
+    std::vector<Vec3> places;
+    for (u32 j = 0; j <= kCount; ++j) {
+        const Mat4 w = avatar.world(j + 1);
+        skin.joints.push_back(j + 1);
+        skin.inverseBind.push_back(inverseOfMove(w));
+        places.push_back({w.m[3][0], w.m[3][1], w.m[3][2]});
+        triangles.push_back(j);
+    }
+    const u32 mesh = avatar.addMesh(triangles, &skin, places);
+    avatar.skins.push_back(skin);
+    avatar.nodes.push_back({"mesh", -1, {}, {1, 1, 1}, {}, static_cast<i32>(mesh), 0});
+    const Quat bow = quatFromAxisAngle({1, 0, 0}, -0.5f), raise = quatFromAxisAngle({0, 0, 1}, -2.0f), bend = quatFromAxisAngle({1, 0, 0}, 1.0f), kick = quatFromAxisAngle({1, 0, 0}, 0.8f);
+    const auto turn = [](u32 node, Quat q) { return GltfFile::Channel{node, true, {0, 0, 0, 1, q.x, q.y, q.z, q.w}}; };
+    moves.clips = {{"act", {{1, false, {0, 1, 0, 0.1f, 0.8f, -0.5f}}, turn(2, bow), turn(4, raise), turn(5, bend), turn(9, kick)}}, {"stand", {turn(3, {})}}};
+    TEST_CHECK(moves.write(assets + "models/moves.gltf") && avatar.write(assets + "models/avatar.gltf") && writeTextFile(assets + "models/avatar.gltf.import", "@format import 1\nanimations models/moves.gltf\n"));
+
+    asset::CookedModel from, to, back;
+    std::string error;
+    TEST_CHECK(asset::importModel(assets + "models/moves.gltf", from, nullptr, error) && asset::importModel(assets + "models/avatar.gltf", to, nullptr, error));
+    TEST_CHECK(from.skeleton.human.size() == asset::kHumanBones && to.skeleton.human.size() == asset::kHumanBones && length(to.skeleton.joints[3].tip) > 0.01f);
+    TEST_CHECK(asset::readCookedModel(asset::writeCookedModel(to), back, error) && back.skeleton.human == to.skeleton.human && back.skeleton.joints[3].tip.x == to.skeleton.joints[3].tip.x);
+    const std::vector<asset::BonePair> pairs = asset::pairBones(from.skeleton, to.skeleton);
+    TEST_CHECK(pairs.size() == kCount && !asset::sameRig(from.skeleton, to.skeleton, pairs, 1.0f) && asset::sameRig(from.skeleton, from.skeleton, asset::pairBones(from.skeleton, from.skeleton), 1.0f));
+    const auto file = std::make_shared<const asset::AnimationFile>(asset::AnimationFile{from.skeleton, from.clips, from.scale});
+    std::vector<std::string> problems;
+    TEST_CHECK(asset::shareClips(file, to.skeleton, to.scale, to.clips, problems) == 2 && problems.empty() && to.clips[0].fitted && to.clips[0].hasPoses(static_cast<u32>(to.skeleton.joints.size())));
+    const i32 hair = asset::findJoint(to.skeleton, "J_Sec_Hair");
+    TEST_CHECK(to.clips.size() == 2 && hair >= 0 && !to.clips[0].keyed[static_cast<size_t>(hair)] && to.clips[0].sharedJoints[static_cast<size_t>(hair)] < 0);
+
+    // Every limb points the way it does in the clip (the other way round), lengths stay, and the hips travel twice as far
+    f32 astray = 0.0f, stretched = 0.0f, travel = 0.0f;
+    const auto place = [](const std::vector<Mat4>& m, i32 j) { return Vec3{m[static_cast<size_t>(j)].m[3][0], m[static_cast<size_t>(j)].m[3][1], m[static_cast<size_t>(j)].m[3][2]}; };
+    for (u32 tick = 0; to.clips.size() == 2 && tick <= 30; ++tick) {
+        std::vector<asset::JointPose> a, b, rest;
+        std::vector<Mat4> want, has, stood;
+        asset::samplePoseTick(from.skeleton, from.clips[0], tick, 30, false, a);
+        asset::samplePoseTick(to.skeleton, to.clips[0], tick, 30, false, b);
+        asset::restPose(to.skeleton, rest);
+        asset::jointMatrices(from.skeleton, a, want), asset::jointMatrices(to.skeleton, b, has), asset::jointMatrices(to.skeleton, rest, stood);
+        for (u32 j = 1; j < kCount; ++j) {
+            const auto joint = [&](const asset::Skeleton& s, u32 k, bool other) { return asset::findJoint(s, other ? body[k].other : body[k].name); };
+            const u32 p = static_cast<u32>(body[j].parent);
+            const i32 a0 = joint(from.skeleton, p, false), a1 = joint(from.skeleton, j, false), b0 = joint(to.skeleton, p, true), b1 = joint(to.skeleton, j, true);
+            const Vec3 d = place(want, a1) - place(want, a0), e = place(has, b1) - place(has, b0);
+            astray = std::max(astray, length(normalize(Vec3{-d.x, d.y, -d.z}) - normalize(e)));
+            stretched = std::max(stretched, std::fabs(length(e) - length(place(stood, b1) - place(stood, b0))));
+        }
+        const Vec3 went = place(want, asset::findJoint(from.skeleton, "hips")) - Vec3{0, 1, 0}, goes = place(has, asset::findJoint(to.skeleton, "J_Bip_C_Hips")) - Vec3{0, 2, 0};
+        travel = std::max(travel, length(goes - Vec3{-went.x, went.y, -went.z} * 2.0f));
+    }
+    TEST_CHECK(astray < 2e-3f && stretched < 1e-4f && travel < 1e-4f);
+    // The parts of a ragdoll, all below one root, stay together
+    asset::Skeleton loose = from.skeleton;
+    std::vector<asset::JointPose> rest;
+    std::vector<Mat4> at;
+    asset::restPose(from.skeleton, rest), asset::jointMatrices(from.skeleton, rest, at);
+    asset::Skeleton::Joint root;
+    root.name = "root";
+    for (size_t j = 0; j < loose.joints.size(); ++j) loose.joints[j].parent = 0, loose.joints[j].rest = {place(at, static_cast<i32>(j)), {}, {1, 1, 1}}, loose.joints[j].name = "my_" + loose.joints[j].name;
+    loose.joints.insert(loose.joints.begin(), root);
+    asset::mapHumanBones(loose, {}, {}, problems);
+    std::vector<asset::AnimationClip> clips;
+    TEST_CHECK(asset::shareClips(file, loose, 1.0f, clips, problems) == 2 && problems.empty());
+    f32 apart = clips.size() == 2 ? 0.0f : 1.0f;
+    for (const f32 t : {0.0f, 0.4f, 1.0f}) {
+        if (clips.size() != 2) break;
+        std::vector<asset::JointPose> a, b;
+        std::vector<Mat4> want, has;
+        asset::samplePose(from.skeleton, from.clips[0], t, false, a), asset::samplePose(loose, clips[0], t, false, b);
+        asset::jointMatrices(from.skeleton, a, want), asset::jointMatrices(loose, b, has);
+        for (size_t j = 0; j < want.size(); ++j) apart = std::max(apart, length(place(want, static_cast<i32>(j)) - place(has, static_cast<i32>(j) + 1)));
+    }
+    TEST_CHECK(apart < 1e-3f);
+
+    // Through the cache, and a bone named by hand
+    const std::string project = projectRoot();
+    setProjectRoot(dir);
+    {
+        asset::ModelCache models;
+        const asset::Model* model = models.get("models/avatar.gltf");
+        TEST_CHECK(model && model->clips.size() == 2 && asset::findClip(model->clips, "act")->fitted);
+        TEST_CHECK(writeTextFile(assets + "models/moves.gltf.import", "@format import 1\nbone head none\n"));
+        TEST_CHECK(models.reloadChanged().size() == 1 && model->clips.size() == 1); // "stand" only moved the head
+        TEST_CHECK(removeFile(assets + "models/moves.gltf.import"));
     }
     setProjectRoot(project);
 }

@@ -1,6 +1,7 @@
 #include "mealkit/asset/CollisionImport.h"
 
 #include "mealkit/asset/MeshData.h"
+#include "mealkit/asset/Retarget.h"
 
 #include "mealkit/core/DetMath.h"
 #include "mealkit/core/TextFormat.h"
@@ -37,7 +38,7 @@ CollisionPrimitive fitted(CollisionKind kind, Vec3 lo, Vec3 hi) {
 
 bool optionKey(std::string_view key) {
     return key == "scale" || key == "lods" || key == "texturesize" || key == "attach" || key == "animations" ||
-           key == "spring" || key == "springcollider" || key == "springs";
+           key == "bone" || key == "spring" || key == "springcollider" || key == "springs";
 }
 
 } // namespace
@@ -72,6 +73,12 @@ ImportOptions readImportOptions(std::string_view source, const std::string& path
             std::string file = words.size() > 1 ? std::string(words[1].data(), static_cast<size_t>(words.back().data() + words.back().size() - words[1].data())) : "";
             if (isAssetRelativePath(file) && out.animations.size() < kMaxAnimationFiles) out.animations.push_back(std::move(file));
             else reader.error(line, "animations <glTF file under assets>, at most " + std::to_string(kMaxAnimationFiles) + " of them");
+            continue;
+        }
+        if (key == "bone") {
+            if (words.size() > 2 && out.bones.size() < kHumanBones && humanBoneNamed(words[1]) >= 0) // the joint is the rest of the line, as it is
+                out.bones.emplace_back(words[1], std::string(words[2].data(), static_cast<size_t>(words.back().data() + words.back().size() - words[2].data())));
+            else reader.error(line, "bone <human bone: hips, spine, leftUpperArm ...> <joint, or none>");
             continue;
         }
         if (key == "spring" || key == "springcollider") {
@@ -114,7 +121,7 @@ ImportOptions readImportOptions(std::string_view source, const std::string& path
     // The file format's own errors are reported once, by readModelCollision
     for (const std::string& e : reader.errors())
         if (e.find("scale <") != std::string::npos || e.find("texturesize <") != std::string::npos || e.find("lods on") != std::string::npos ||
-            e.find("attach <") != std::string::npos || e.find("animations <") != std::string::npos ||
+            e.find("attach <") != std::string::npos || e.find("animations <") != std::string::npos || e.find("bone <") != std::string::npos ||
             e.find("spring <") != std::string::npos || e.find("springcollider <") != std::string::npos || e.find("springs on") != std::string::npos)
             problems.push_back(e);
     return out;

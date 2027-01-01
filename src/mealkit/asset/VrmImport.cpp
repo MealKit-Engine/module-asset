@@ -379,8 +379,8 @@ void readSprings1(const Json& j, const cgltf_data& data, VrmSource& source) {
     if (wrong) source.problems.push_back(std::to_string(wrong) + " spring bone joint(s) are not above the next one (left out)");
 }
 
-void readVrm0(const Json& vrm, cgltf_data& data, VrmSource& out) {
-    out.data.version = 1;
+// The human bones of a file's VRM part. 1.0 counts the thumb from the wrist: those of 0.x are renamed
+void readBones0(const Json& vrm, const cgltf_data& data, VrmSource& out) {
     for (const Json& b : vrm["humanoid"]["humanBones"].items) {
         std::string name = b["bone"].text; // 1.0 counts the thumb from the wrist
         for (const char* side : {"left", "right"}) {
@@ -389,6 +389,16 @@ void readVrm0(const Json& vrm, cgltf_data& data, VrmSource& out) {
         }
         if (!name.empty()) addBone(out, data, name, b["node"].index());
     }
+}
+
+void readBones1(const Json& vrm, const cgltf_data& data, VrmSource& out) {
+    const Json& bones = vrm["humanoid"]["humanBones"];
+    for (size_t i = 0; i < bones.keys.size(); ++i) addBone(out, data, bones.keys[i], bones.items[i]["node"].index());
+}
+
+void readVrm0(const Json& vrm, cgltf_data& data, VrmSource& out) {
+    out.data.version = 1;
+    readBones0(vrm, data, out);
     static constexpr const char* kPresets[][2] = {
         {"neutral", "neutral"}, {"a", "aa"}, {"i", "ih"}, {"u", "ou"}, {"e", "ee"}, {"o", "oh"}, {"blink", "blink"}, {"blink_l", "blinkLeft"}, {"blink_r", "blinkRight"},
         {"joy", "happy"}, {"angry", "angry"}, {"sorrow", "sad"}, {"fun", "relaxed"}, {"surprised", "surprised"},
@@ -423,8 +433,7 @@ void readVrm0(const Json& vrm, cgltf_data& data, VrmSource& out) {
 
 void readVrm1(const Json& vrm, const cgltf_data& data, VrmSource& out) {
     out.data.version = 2;
-    const Json& bones = vrm["humanoid"]["humanBones"];
-    for (size_t i = 0; i < bones.keys.size(); ++i) addBone(out, data, bones.keys[i], bones.items[i]["node"].index());
+    readBones1(vrm, data, out);
     const auto rule = [](const Json& j) { return j.text == "block" ? VrmOverride::Block : j.text == "blend" ? VrmOverride::Blend : VrmOverride::None; };
     for (const char* group : {"preset", "custom"}) {
         const Json& list = vrm["expressions"][group];
@@ -474,6 +483,19 @@ void readConstraint(const Json& j, u32 node, VrmSource& out) {
 }
 
 } // namespace
+
+std::vector<std::pair<std::string, u32>> humanBones(const cgltf_data& data) {
+    VrmSource out;
+    for (const char* key : {"VRMC_vrm", "VRMC_vrm_animation", "VRM"}) {
+        const char* text = extension(data.data_extensions, data.data_extensions_count, key);
+        if (Json vrm; text && parse(text, vrm)) {
+            if (std::string_view(key) == "VRM") readBones0(vrm, data, out);
+            else readBones1(vrm, data, out);
+            break;
+        }
+    }
+    return std::move(out.bones);
+}
 
 void readVrm(cgltf_data& data, VrmSource& out) {
     out = {};
