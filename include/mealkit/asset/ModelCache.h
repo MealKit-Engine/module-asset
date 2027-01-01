@@ -38,11 +38,13 @@ struct MaterialTextureInfo {
 // Read-only description of a loaded model's material (the [Materials] page of [Look Dev]; nothing here is written back, values stay in Blender)
 struct MaterialInfo {
     std::string name;
-    MaterialData data;                 // factors and features; texture fields are not used (see textures)
+    MaterialData data;                 // factors and features as in the model's file; texture fields are not used (see textures)
     MaterialTextureInfo textures[4];   // base color, normal, metallic-roughness, emissive
     std::vector<std::string> meshes;   // glTF mesh names using it
     std::vector<std::string> ignored;  // what loading ignored (English)
     u32 gpuIndex = 0;                  // the renderer's material table index (vertex material of the lods; 0 without a renderer)
+    std::string instance;              // the .material file it is drawn with (<model>.import "material"), "" = none. gpuIndex is that file's material then
+    bool smoothHull = false;           // meshes were made while that file wanted outlineSmoothNormals
     u32 gpuTextures[4] = {kNoTexture, kNoTexture, kNoTexture, kNoTexture}; // renderer texture indices of the four slots (terrain layers)
     u32 gpuOcclusionTexture = kNoTexture;    // the same for data.occlusionTexture
     u32 gpuToonTextures[9] = {kNoTexture, kNoTexture, kNoTexture, kNoTexture, kNoTexture, kNoTexture, kNoTexture, kNoTexture, kNoTexture}; // the same, in the order of kMaterialPictures (asset/MaterialInstance.h)
@@ -231,6 +233,7 @@ private:
     void takeAnimations(Model& model); // adds the clips of model.animations
     bool finish(const std::string& path, Prepared& in, Model& out);
     bool load(const std::string& path, Model& out);
+    void takeMaterials(Model& model, const std::vector<ImportMaterial>& lines); // puts its materials on the .material files of its sidecar
     struct MaterialVariant {
         std::unique_ptr<Model> model; // invalid: the model is drawn as it is
         bool smoothHull = false;      // made for an instance whose outline wants smoothed normals
@@ -266,6 +269,7 @@ private:
     std::unordered_map<std::string, std::unordered_map<std::string, MaterialVariant>> m_variants; // material → model path
     std::unordered_map<std::string, unsigned long long> m_fileTimes;
     std::unordered_map<std::string, Instance> m_instances; // by instance file
+    std::vector<const Model*> m_loading; // in takeMaterials: known, with its materials, but not in m_models yet (its .material files name it as their base)
     ModelKindSettings m_kinds[kModelKindCount] = {kDefaultKindSettings[0], kDefaultKindSettings[1], kDefaultKindSettings[2]};
 };
 

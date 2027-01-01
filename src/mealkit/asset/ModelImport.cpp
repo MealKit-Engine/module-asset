@@ -1383,6 +1383,7 @@ bool importModel(const std::string& path, CookedModel& model, TextureCompressor 
     }
     model.attachPoints = importing.attach;
     model.effects = importing.effects;
+    model.instances = importing.materials;
     model.animations = importing.animations;
     model.scale = importing.scale;
     // The sidecar's collision choice, resolved against the bounds (no file: the convex hull)
