@@ -149,6 +149,14 @@ struct AnimInstance {
     f32 fadeSeconds = 0.0f;
     std::vector<AnimInstance> layers;   // the playback of each of the set's layers (their own `layers` stay empty)
     f32 weight = 1.0f;                  // a layer's weight at the last update
+    // When each event fired last, for what it switches on and off (asset/Attached.h). Kept also when the caller takes no events
+    struct Fired {
+        std::string event;
+        u32 order = 0; // counted up through all layers
+    };
+    std::vector<Fired> fired;
+    u32 order = 0;   // the last one given out (a layer's stays 0)
+    u32 entered = 0; // given out when the current state was entered
 };
 
 // Advances one character: transitions, playback, events (feedback row names fired this update are appended to events).

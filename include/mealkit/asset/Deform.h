@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mealkit/asset/Attached.h"
 #include "mealkit/asset/Cloth.h"
 #include "mealkit/asset/MeshData.h"
 #include "mealkit/asset/SpringBone.h"
@@ -10,7 +11,7 @@
 #include <vector>
 
 // What moves on its own on top of the animation: morph targets (Blender shape keys: faces, lip sync), cloth (asset/Cloth.h) and spring bones (asset/SpringBone.h).
-// View only, blended on the CPU, the renderer adds the result before the skin (docs/DECISIONS.md 2026-12-29).
+// It also plays the effects and trails at the model's attach points (asset/Attached.h). View only, blended on the CPU, the renderer adds the result before the skin (docs/DECISIONS.md 2026-12-29).
 //   std::vector<f32> weights;
 //   asset::restMorphs(model.morphs, weights);                 // or animMorphs / sampleMorphs: what the clips say
 //   asset::setMorph(model.morphs, weights, "smile", 0.7f);    // game code on top
@@ -63,6 +64,7 @@ struct DeformState {
     std::vector<VertexOffset> offsets, previous; // the model's first movedVertices; previous: one frame before (motion blur, TAA)
     std::vector<ClothState> cloth;
     SpringState springs;
+    AttachedState attached; // effects and trails: trails are drawn from it (render::addDeformed)
     std::vector<BoneMatrix> palette, previousPalette; // with spring bones, to draw with instead of the caller's (empty: the model has none)
     f64 seconds = -1.0; // of the last update
     bool active = false, hadPrevious = false;
@@ -77,6 +79,7 @@ struct DeformInput {
     f64 seconds = 0.0; // view time. The same time again (a second view of one frame, a paused game) moves nothing
     Vec3 wind;         // m/s
     f32 floor = -1e30f;
+    const AnimInstance* anim = nullptr; // the character's animation states, whose events switch effects and trails
 };
 // Updates state.offsets and state.palette. False if nothing is moved (no cloth, every weight 0): draw without offsets, still with state.palette if there is one
 bool deform(const Model& model, DeformState& state, const DeformInput& in);

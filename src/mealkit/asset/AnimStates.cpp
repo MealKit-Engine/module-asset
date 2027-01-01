@@ -324,7 +324,7 @@ void addLayerMorphs(const AnimStates::Layer& layer, const std::vector<MorphTarge
 
 // One update of the states before the first layer, or of one layer
 void updateStates(const std::vector<AnimStates::State>& states, const std::vector<AnimationClip>& clips, AnimInstance& anim, const AnimParams& params,
-                  f32 dt, std::vector<std::string>* events) {
+                  f32 dt, std::vector<std::string>* events, u32& order) {
     const AnimStates::State* current = &states[anim.state];
     for (const AnimStates::Transition& t : current->transitions) {
         if (t.target == anim.state || !passes(t, *current, anim.phase, params)) continue;
@@ -340,13 +340,23 @@ void updateStates(const std::vector<AnimStates::State>& states, const std::vecto
         current = &states[anim.state];
         anim.fadeSeconds = current->blendIn;
         anim.fade = anim.fadeSeconds > 0.0f ? reached : 1.0f;
+        anim.entered = ++order;
         break;
     }
     anim.blend = current->blendParam.empty() ? 0.0f : params.get(current->blendParam);
     anim.blend2 = current->blendParam2.empty() ? 0.0f : params.get(current->blendParam2);
     anim.prevPhase = anim.phase;
     anim.wrapped = false;
-    advance(*current, clips, anim.blend, anim.blend2, dt, anim.phase, events, &anim.wrapped);
+    thread_local std::vector<std::string> fired;
+    fired.clear();
+    advance(*current, clips, anim.blend, anim.blend2, dt, anim.phase, &fired, &anim.wrapped);
+    if (anim.weight <= 0.0f) fired.clear(); // a layer that isn't seen
+    for (std::string& event : fired) {
+        const auto known = std::find_if(anim.fired.begin(), anim.fired.end(), [&](const AnimInstance::Fired& f) { return f.event == event; });
+        if (known != anim.fired.end()) known->order = ++order;
+        else anim.fired.push_back({event, ++order});
+        if (events) events->push_back(std::move(event));
+    }
     if (anim.fade < 1.0f) {
         advance(states[anim.from], clips, anim.fromBlend, anim.fromBlend2, dt, anim.fromPhase, nullptr); // fading-out state fires no events
         anim.fade = std::min(1.0f, anim.fade + dt / anim.fadeSeconds);
@@ -618,7 +628,8 @@ void updateAnim(const AnimStates& states, i32 set, const std::vector<AnimationCl
         anim = {};
         anim.set = set;
     }
-    updateStates(s.states, clips, anim, params, dt, events);
+    u32 order = anim.order;
+    updateStates(s.states, clips, anim, params, dt, events, order);
     anim.layers.resize(s.layers.size());
     for (size_t i = 0; i < s.layers.size(); ++i) {
         const AnimStates::Layer& layer = s.layers[i];
@@ -629,8 +640,9 @@ void updateAnim(const AnimStates& states, i32 set, const std::vector<AnimationCl
         }
         if (layer.states.empty()) continue; // its states had problems
         play.weight = std::clamp(layer.weightParam.empty() ? layer.weight : params.get(layer.weightParam), 0.0f, 1.0f);
-        updateStates(layer.states, clips, play, params, dt, play.weight > 0.0f ? events : nullptr);
+        updateStates(layer.states, clips, play, params, dt, events, order);
     }
+    anim.order = order;
     params.triggers.clear();
 }
 

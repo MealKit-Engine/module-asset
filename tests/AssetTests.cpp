@@ -11,6 +11,7 @@
 #include "mealkit/core/Log.h"
 #include "mealkit/core/Memory.h"
 #include "mealkit/core/Random.h"
+#include "mealkit/core/Services.h"
 #include "mealkit/asset/MaterialInstance.h"
 #include "mealkit/asset/Animation.h"
 #include "mealkit/asset/Retarget.h"
@@ -680,6 +681,144 @@ TEST_CASE(asset, cloth) {
     for (u32 i = 0; i < sheet; ++i) mesh.vertices[i].color = 0xFFFFFFFFu;
     model.cloth = asset::buildCloth(mesh, materials, true, problems);
     TEST_CHECK(problems.size() == 1 && model.cloth[0].particles[3].reach == 0.0f && model.cloth[0].particles[40].reach > 0.0f);
+}
+
+// Effects and trails at attach points (asset/Attached.h): the .import lines, the animation events that switch them, and where they are
+TEST_CASE(asset, attached_effects) {
+    std::vector<std::string> problems;
+    const auto read = [&](const char* text) { problems.clear(); return asset::readImportOptions(text, "x.import", problems).effects; };
+    std::vector<asset::ImportEffect> lines = read("trail base tip 0.25 #10203040 #ff0000 add picture textures/slash.png on SwordOn off SwordOff\n"
+                                                  "effect torch tip\neffect fx/burst tip on SwordOn stay\ntrail base tip 1 #FFFFFF\n");
+    TEST_CHECK(problems.empty() && lines.size() == 4);
+    if (lines.size() != 4) return;
+    TEST_CHECK(lines[0].trail() && lines[0].color == 0x40302010u && lines[0].colorEnd == 0xFF0000FFu && lines[0].add && lines[0].picture == "textures/slash.png" &&
+               lines[0].on == "SwordOn" && lines[0].off == "SwordOff" && !lines[0].stay);
+    TEST_CHECK(!lines[1].trail() && lines[1].effect == "torch" && lines[1].point == "tip" && lines[1].on.empty() && lines[2].stay && lines[3].colorEnd == 0x00FFFFFFu);
+    TEST_CHECK(read("trail base tip 0 #FFFFFF\ntrail base tip 1 red\ntrail base 1 #FFFFFF\neffect torch\neffect torch tip add\neffect torch tip off Stop\n"
+                    "effect torch tip on\ntrail base tip 1 #FFFFFF picture ../x.png\ntrail base tip 1 #GGFFFF\n").empty() && problems.size() == 9);
+
+    // The events: on until "off", and no longer than the state lasts unless it stays
+    asset::AnimStates states;
+    std::vector<std::string> errors;
+    TEST_CHECK(states.parse("state idle\n  clip c\n  -> slash on slash\nstate slash\n  clip c\n  loop false\n  event 0.2 SwordOn\n  event 0.6 SwordOff\n  -> idle on hit\n"
+                            "layer upper\n  weight up\nstate none\n  empty\n  -> cast on cast\nstate cast\n  clip c\n  event 0.5 CastOn\n  -> none on hit\n", "x.anim", "x", errors));
+    std::vector<asset::AnimationClip> clips(1);
+    clips[0].name = "c", clips[0].frames = 31, clips[0].duration = 1.0f;
+    asset::AnimInstance anim;
+    asset::AnimParams params;
+    params.set("up", 1.0f);
+    const auto step = [&](f32 dt, const char* trigger = nullptr, std::vector<std::string>* events = nullptr) {
+        if (trigger) params.trigger(trigger);
+        asset::updateAnim(states, 0, clips, anim, params, dt, events);
+    };
+    u32 order = 0, first = 0;
+    const asset::ImportEffect &trail = lines[0], &always = lines[1], &stays = lines[2];
+    step(0.1f);
+    TEST_CHECK(!asset::effectOn(trail, &anim, order) && asset::effectOn(always, &anim, order) && asset::effectOn(always, nullptr, order) && !asset::effectOn(trail, nullptr, order));
+    step(0.1f, "slash");
+    TEST_CHECK(!asset::effectOn(trail, &anim, order));
+    std::vector<std::string> events;
+    step(0.15f, nullptr, &events);
+    TEST_CHECK(events == std::vector<std::string>{"SwordOn"} && asset::effectOn(trail, &anim, first) && first > 0);
+    step(0.5f);
+    TEST_CHECK(!asset::effectOn(trail, &anim, order) && asset::effectOn(stays, &anim, order) && order == first);
+    step(0.1f, "hit");
+    step(0.3f, "slash"); // again
+    TEST_CHECK(asset::effectOn(trail, &anim, order) && order > first);
+    step(0.01f, "hit"); // broken off before SwordOff
+    TEST_CHECK(!asset::effectOn(trail, &anim, order) && asset::effectOn(stays, &anim, order));
+    asset::ImportEffect cast;
+    cast.effect = "cast", cast.on = "CastOn";
+    step(0.6f, "cast");
+    TEST_CHECK(asset::effectOn(cast, &anim, order));
+    params.set("up", 0.0f); // the layer isn't seen
+    step(0.01f);
+    TEST_CHECK(!asset::effectOn(cast, &anim, order));
+
+    // Places: on a joint of a scaled armature, where attachPlace puts them, and after the object's own scale and turn
+    asset::Model model;
+    asset::Skeleton& sk = model.skeleton;
+    sk.joints.resize(2);
+    sk.joints[0].name = "root", sk.joints[0].rest.scale = {0.01f, 0.01f, 0.01f};
+    sk.joints[1].name = "hand", sk.joints[1].parent = 0, sk.joints[1].rest.translation = {50.0f, 100.0f, 20.0f};
+    for (size_t j = 0; j < 2; ++j) { // inverse of a scale of 0.01 and a move
+        Mat4& b = sk.joints[j].inverseBind;
+        b = Mat4::identity();
+        for (int k = 0; k < 3; ++k) b.m[k][k] = 100.0f;
+        if (j) b.m[3][0] = -50.0f, b.m[3][1] = -100.0f, b.m[3][2] = -20.0f;
+    }
+    model.attachPoints = asset::readImportOptions("attach base 0 0.2 0 0 0 0 hand\nattach tip 0 1.2 0 0 90 0 hand\nattach lost 0 0 0 0 0 0 tail\n", "x.import", problems).attach;
+    problems.clear();
+    asset::ImportEffect lost = always, none = always;
+    lost.point = "lost", none.point = "nowhere";
+    model.effects = asset::linkEffects({trail, always, lost, none}, model.attachPoints, sk, problems);
+    TEST_CHECK(model.effects.size() == 2 && problems.size() == 2 && model.deforms());
+    if (model.effects.size() != 2) return;
+    std::vector<asset::JointPose> pose;
+    asset::restPose(sk, pose);
+    pose[1].rotation = quatFromAxisAngle(normalize(Vec3{1, 0.3f, 0.2f}), 1.1f);
+    std::vector<asset::BoneMatrix> palette;
+    asset::skinPalette(sk, pose, palette);
+    asset::DeformInput in;
+    in.palette = &palette;
+    in.position = {3, 1, -2}, in.rotation = quatFromAxisAngle({0, 1, 0}, 0.7f), in.scale = {2, 2, 2};
+    Vec3 want, at;
+    Quat wantTurn, turn;
+    TEST_CHECK(asset::attachPlace(sk, pose, model.attachPoints[1], in.position, in.rotation, in.scale, want, wantTurn));
+    asset::attachedPlace(model.effects[1].place, {&palette, nullptr, in.position, in.rotation, in.scale}, at, turn);
+    TEST_CHECK(length(at - want) < 1e-3f && std::abs(std::abs(turn.x * wantTurn.x + turn.y * wantTurn.y + turn.z * wantTurn.z + turn.w * wantTurn.w) - 1.0f) < 1e-4f);
+
+    // Drawn: the sink is told of the effect every frame under one id, the trail gets a point a frame while it is on and runs out after
+    struct Sink final : asset::EffectSink {
+        std::vector<std::pair<u64, std::string>> held;
+        Vec3 last;
+        void hold(u64 id, const std::string& effect, Vec3 position, Quat) override { held.emplace_back(id, effect), last = position; }
+        u32 picture(const std::string& file) override { return file == "textures/slash.png" ? 7u : ~0u; }
+    } sink;
+    const ServiceScope<asset::EffectSink> scope{static_cast<asset::EffectSink&>(sink)};
+    asset::DeformState state;
+    anim = {};
+    in.anim = &anim;
+    step(0.01f, "slash");
+    const auto frame = [&](f32 dt) {
+        step(dt);
+        in.seconds += static_cast<f64>(dt);
+        in.position.x += dt;
+        asset::deform(model, state, in);
+        asset::deform(model, state, in); // a second view of the same moment
+    };
+    for (int i = 0; i < 20; ++i) frame(1.0f / 60.0f); // to 0.34
+    const std::vector<asset::TrailPoint>& points = state.attached.lines[0].points;
+    TEST_CHECK(sink.held.size() == 40 && sink.held.front() == sink.held.back() && sink.held[0].second == "torch" && length(sink.last - at) < 0.5f);
+    TEST_CHECK(points.size() >= 8 && points.size() <= 9 && points.front().first && !points.back().first && state.attached.lines[0].picture == 7u);
+    TEST_CHECK(!points.empty() && std::abs(length(points.back().tip - points.back().base) - 2.0f) < 1e-3f);
+    for (int i = 0; i < 16; ++i) frame(1.0f / 60.0f); // 0.61
+    TEST_CHECK(state.attached.lines[0].on == false && points.size() > 10 && points.size() <= 17); // no more than 0.25 s
+    for (int i = 0; i < 20; ++i) frame(1.0f / 60.0f);
+    TEST_CHECK(points.empty());
+    // Any frame rate: no more points than the trail needs
+    asset::DeformState quick;
+    model.effects[0].line.on.clear(), model.effects[0].line.off.clear();
+    for (int i = 0; i < 1000; ++i) in.seconds += 0.001, in.position.x += 0.001f, asset::deform(model, quick, in);
+    TEST_CHECK(quick.attached.lines[0].points.size() > 20 && quick.attached.lines[0].points.size() < 40 && quick.attached.id != state.attached.id);
+    in.position.x += 50.0f, in.seconds += 0.01; // a respawn cuts it
+    asset::deform(model, quick, in);
+    TEST_CHECK(quick.attached.lines[0].points.back().first);
+
+    // Cooked, and a model without a skeleton; the match hash doesn't know them
+    asset::CookedModel cooked, back;
+    cooked.lods.resize(1);
+    cooked.attachPoints = model.attachPoints;
+    cooked.effects = lines;
+    std::string error;
+    TEST_CHECK(asset::readCookedModel(asset::writeCookedModel(cooked), back, error) && back.effects.size() == 4 && back.effects[0].colorEnd == lines[0].colorEnd &&
+               back.effects[0].picture == lines[0].picture && back.effects[0].off == "SwordOff" && back.effects[0].add && back.effects[2].stay && back.effects[1].effect == "torch");
+    problems.clear();
+    const std::vector<asset::AttachedEffect> still = asset::linkEffects({always}, model.attachPoints, {}, problems);
+    TEST_CHECK(still.size() == 1 && problems.empty());
+    if (still.empty()) return;
+    asset::attachedPlace(still[0].place, {nullptr, nullptr, {1, 0, 0}, {}, {1, 1, 1}}, at, turn);
+    TEST_CHECK(length(at - Vec3{1, 1.2f, 0}) < 1e-5f);
 }
 
 // Spring bones: a strand of four joints behind a walking body

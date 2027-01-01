@@ -38,7 +38,49 @@ CollisionPrimitive fitted(CollisionKind kind, Vec3 lo, Vec3 hi) {
 
 bool optionKey(std::string_view key) {
     return key == "scale" || key == "lods" || key == "texturesize" || key == "attach" || key == "animations" ||
-           key == "bone" || key == "spring" || key == "springcollider" || key == "springs";
+           key == "bone" || key == "spring" || key == "springcollider" || key == "springs" || key == "effect" || key == "trail";
+}
+
+// #RRGGBB or #RRGGBBAA
+bool readColor(std::string_view word, u32& out) {
+    if ((word.size() != 7 && word.size() != 9) || word[0] != '#') return false;
+    u32 v[4] = {0, 0, 0, 255};
+    for (size_t i = 1; i < word.size(); ++i) {
+        const char c = word[i];
+        const i32 digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        if (digit < 0) return false;
+        u32& part = v[(i - 1) / 2];
+        part = i % 2 ? static_cast<u32>(digit) : part * 16 + static_cast<u32>(digit);
+    }
+    out = v[0] | v[1] << 8 | v[2] << 16 | v[3] << 24;
+    return true;
+}
+
+// The words of an effect or trail line
+bool readEffect(const std::vector<std::string_view>& words, ImportEffect& out) {
+    const bool trail = words[0] == "trail";
+    if (words.size() < (trail ? 5u : 3u)) return false;
+    size_t at = 3;
+    if (trail) {
+        out.point = std::string(words[1]), out.tip = std::string(words[2]);
+        if (!text::parseNumber(words[3], out.seconds) || !(out.seconds > 0.0f) || out.seconds > 10.0f || !readColor(words[4], out.color)) return false;
+        out.colorEnd = out.color & 0x00FFFFFFu;
+        at = words.size() > 5 && readColor(words[5], out.colorEnd) ? 6 : 5;
+    } else {
+        out.effect = std::string(words[1]), out.point = std::string(words[2]);
+    }
+    for (; at < words.size(); ++at) {
+        const std::string_view word = words[at];
+        if (word == "stay") out.stay = true;
+        else if (word == "add" && trail) out.add = true;
+        else if (at + 1 < words.size() && word == "on") out.on = std::string(words[++at]);
+        else if (at + 1 < words.size() && word == "off") out.off = std::string(words[++at]);
+        else if (at + 1 < words.size() && word == "picture" && trail) {
+            out.picture = std::string(words[++at]);
+            if (!isAssetRelativePath(out.picture)) return false;
+        } else return false;
+    }
+    return !out.on.empty() || (out.off.empty() && !out.stay); // nothing ends what always plays
 }
 
 } // namespace
@@ -104,6 +146,13 @@ ImportOptions readImportOptions(std::string_view source, const std::string& path
             else reader.error(line, "springs on or springs off");
             continue;
         }
+        if (key == "effect" || key == "trail") {
+            ImportEffect effect;
+            if (out.effects.size() < kMaxImportEffects && readEffect(words, effect)) out.effects.push_back(std::move(effect));
+            else reader.error(line, std::string(key == "effect" ? "effect <effect> <attach point>" : "trail <attach point> <attach point> <seconds> <color #RRGGBB> [<end color>] [add] [picture <file>]") +
+                                        " [on <event>] [off <event>] [stay], at most " + std::to_string(kMaxImportEffects) + " of them");
+            continue;
+        }
         f32 v = 0.0f;
         const bool number = words.size() == 2 && text::parseNumber(words[1], v);
         if (key == "scale") {
@@ -122,7 +171,8 @@ ImportOptions readImportOptions(std::string_view source, const std::string& path
     for (const std::string& e : reader.errors())
         if (e.find("scale <") != std::string::npos || e.find("texturesize <") != std::string::npos || e.find("lods on") != std::string::npos ||
             e.find("attach <") != std::string::npos || e.find("animations <") != std::string::npos || e.find("bone <") != std::string::npos ||
-            e.find("spring <") != std::string::npos || e.find("springcollider <") != std::string::npos || e.find("springs on") != std::string::npos)
+            e.find("spring <") != std::string::npos || e.find("springcollider <") != std::string::npos || e.find("springs on") != std::string::npos ||
+            e.find("effect <") != std::string::npos || e.find("trail <") != std::string::npos)
             problems.push_back(e);
     return out;
 }
