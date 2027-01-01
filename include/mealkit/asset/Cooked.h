@@ -31,13 +31,16 @@ struct CookedPiece {
     MeshData mesh; // material = index into CookedModel::materials
 };
 
-// Everything ModelCache needs from a model file, before anything goes to the GPU
+// Everything ModelCache needs from a model file, before anything goes to the GPU. An animation file (a glTF with animated nodes and no mesh) is one too:
+// a skeleton and clips, no lods
 struct CookedModel {
     u64 fileHash = 0; // hash of the source file (content hash: the same in the editor and the shipping game)
     Vec3 boundsMin, boundsMax;
     std::vector<Vec3> hullPoints; // from the source vertices before optimization (determinism)
     ModelCollision collision;     // the sidecar's, resolved: the pack has no .import files
     std::vector<AttachPoint> attachPoints; // the sidecar's
+    std::vector<std::string> animations;   // the sidecar's: files whose clips it plays too (not in clips: ModelCache reads each file once)
+    f32 scale = 1.0f;                      // the sidecar's, already in every length here
     u32 bones = 0;                // skin joint count, also when the skin was dropped (budget)
     Skeleton skeleton;
     std::vector<AnimationClip> clips;

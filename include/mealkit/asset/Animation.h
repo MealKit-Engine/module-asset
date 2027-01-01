@@ -4,6 +4,7 @@
 #include "mealkit/core/Math.h"
 #include "mealkit/asset/MeshData.h"
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -18,7 +19,7 @@
 namespace mealkit::asset {
 
 inline constexpr u32 kClipFrameRate = 30; // frames of baked clips (Hz)
-inline constexpr u32 kMaxJoints = 64;     // GPU palette limit (skins over this are rejected on load)
+inline constexpr u32 kMaxJoints = 256;    // joints of a model, all its skins together: a vertex names its joints with 8 bits (models over this are drawn in the bind pose)
 
 struct JointPose {
     Vec3 translation;
@@ -42,11 +43,42 @@ struct AnimationClip {
     std::string name;
     u32 frames = 0;               // at least 1 (last frame = length)
     f32 duration = 0.0f;          // seconds = (frames - 1) / kClipFrameRate
-    std::vector<JointPose> poses; // frames × joint count
+    std::vector<JointPose> poses; // frames × joint count (empty: a clip of an animation file, see shared)
     std::vector<f32> morphs;      // frames × morph target count of the model, in its order (empty: the clip moves none)
+    std::vector<u8> keyed;        // per joint: 1 if the file moves it in this clip (the others stand as they do at rest)
+    // A clip of an animation file (shareClips): the poses are the file's, kept once however many models use them
+    std::shared_ptr<const AnimationClip> shared;
+    std::vector<i16> sharedJoints; // per joint of this model: the file's joint, -1 = its own rest pose
+    u32 sharedCount = 0;           // joints of the file
+    f32 sharedScale = 1.0f;        // the file's lengths to the model's
+
+    bool hasPoses(u32 jointCount) const {
+        return frames > 0 && (shared ? sharedJoints.size() == jointCount && shared->poses.size() >= static_cast<size_t>(frames) * sharedCount
+                                     : poses.size() >= static_cast<size_t>(frames) * jointCount);
+    }
+    // One joint at a baked frame (needs hasPoses). rest: where the joint stands when the clip doesn't move it
+    JointPose pose(u32 f, u32 joint, u32 jointCount, const JointPose& rest) const {
+        if (!shared) return poses[static_cast<size_t>(f) * jointCount + joint];
+        const i32 from = sharedJoints[joint];
+        if (from < 0) return rest;
+        JointPose p = shared->poses[static_cast<size_t>(f) * sharedCount + static_cast<size_t>(from)];
+        p.translation = p.translation * sharedScale;
+        return p;
+    }
+    // All joints of a frame of a clip with poses of its own (not shared)
     const JointPose* frame(u32 f, u32 jointCount) const { return &poses[static_cast<size_t>(f) * jointCount]; }
 };
 
+// What an animation file gives: clips for every model whose joints have the same names (<model>.import "animations <file>")
+struct AnimationFile {
+    Skeleton skeleton;
+    std::vector<AnimationClip> clips;
+    f32 scale = 1.0f; // its own import scale, already in the lengths above
+};
+// Adds the file's clips to a model's: joints go by name, ones the clip doesn't move or the file doesn't have stay at the model's rest pose, and a
+// clip whose name is taken is left out. scale: the model's import scale. Returns how many were added; problems (English): what doesn't fit
+u32 shareClips(const std::shared_ptr<const AnimationFile>& file, const Skeleton& skeleton, f32 scale, std::vector<AnimationClip>& clips,
+               std::vector<std::string>& problems);
 
 // Pose of the clip at a time (seconds). With loop, wraps by length; otherwise stops at the end. out has one entry per joint
 void samplePose(const Skeleton& skeleton, const AnimationClip& clip, f32 seconds, bool loop, std::vector<JointPose>& out);

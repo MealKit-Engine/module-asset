@@ -29,7 +29,7 @@ RootMotion bakeRootMotion(const Skeleton& skeleton, const AnimationClip& clip, i
     out.vertical = vertical;
     out.tickRate = std::max(1u, tickRate);
     const u32 count = static_cast<u32>(skeleton.joints.size());
-    if (joint < 0 || static_cast<u32>(joint) >= count || clip.frames == 0 || clip.poses.size() < static_cast<size_t>(clip.frames) * count) return out;
+    if (joint < 0 || static_cast<u32>(joint) >= count || !clip.hasPoses(count)) return out;
     out.at.push_back({});
 
     // The joint's own translation, turned and scaled by what is above it at rest (an armature exported in centimeters, for example): the same
@@ -40,7 +40,9 @@ RootMotion bakeRootMotion(const Skeleton& skeleton, const AnimationClip& clip, i
     jointMatrices(skeleton, rest, world);
     const i32 parent = skeleton.joints[static_cast<size_t>(joint)].parent;
     const Mat4& m = parent >= 0 ? world[static_cast<size_t>(parent)] : skeleton.root;
-    const Vec3 start = clip.frame(0, count)[joint].translation;
+    const JointPose& still = skeleton.joints[static_cast<size_t>(joint)].rest;
+    const auto place = [&](u64 frame) { return clip.pose(static_cast<u32>(frame), static_cast<u32>(joint), count, still).translation; };
+    const Vec3 start = place(0);
 
     // frame = tick × 30 × speed / tick rate, in integers (speed in thousandths)
     const u64 perMille = static_cast<u64>(std::clamp(toMm(speed), 1, 100000));
@@ -49,7 +51,7 @@ RootMotion bakeRootMotion(const Skeleton& skeleton, const AnimationClip& clip, i
         const u64 scaled = std::min(tick * step, last * den);
         const u64 f0 = scaled / den, f1 = std::min(f0 + 1, last);
         const f32 t = static_cast<f32>(scaled % den) / static_cast<f32>(den);
-        const Vec3 a = clip.frame(static_cast<u32>(f0), count)[joint].translation, b = clip.frame(static_cast<u32>(f1), count)[joint].translation;
+        const Vec3 a = place(f0), b = place(f1);
         const Vec3 d = a + (b - a) * t - start;
         const Vec3 v{d.x * m.m[0][0] + d.y * m.m[1][0] + d.z * m.m[2][0], d.x * m.m[0][1] + d.y * m.m[1][1] + d.z * m.m[2][1],
                      d.x * m.m[0][2] + d.y * m.m[1][2] + d.z * m.m[2][2]};

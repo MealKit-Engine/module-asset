@@ -1,5 +1,7 @@
 #include "mealkit/asset/CollisionImport.h"
 
+#include "mealkit/asset/MeshData.h"
+
 #include "mealkit/core/DetMath.h"
 #include "mealkit/core/TextFormat.h"
 
@@ -33,7 +35,7 @@ CollisionPrimitive fitted(CollisionKind kind, Vec3 lo, Vec3 hi) {
     return p;
 }
 
-bool optionKey(std::string_view key) { return key == "scale" || key == "lods" || key == "texturesize" || key == "attach"; }
+bool optionKey(std::string_view key) { return key == "scale" || key == "lods" || key == "texturesize" || key == "attach" || key == "animations"; }
 
 } // namespace
 
@@ -63,6 +65,12 @@ ImportOptions readImportOptions(std::string_view source, const std::string& path
             out.attach.push_back(std::move(p));
             continue;
         }
+        if (key == "animations") {
+            std::string file = words.size() > 1 ? std::string(words[1].data(), static_cast<size_t>(words.back().data() + words.back().size() - words[1].data())) : "";
+            if (isAssetRelativePath(file) && out.animations.size() < kMaxAnimationFiles) out.animations.push_back(std::move(file));
+            else reader.error(line, "animations <glTF file under assets>, at most " + std::to_string(kMaxAnimationFiles) + " of them");
+            continue;
+        }
         f32 v = 0.0f;
         const bool number = words.size() == 2 && text::parseNumber(words[1], v);
         if (key == "scale") {
@@ -80,7 +88,7 @@ ImportOptions readImportOptions(std::string_view source, const std::string& path
     // The file format's own errors are reported once, by readModelCollision
     for (const std::string& e : reader.errors())
         if (e.find("scale <") != std::string::npos || e.find("texturesize <") != std::string::npos || e.find("lods on") != std::string::npos ||
-            e.find("attach <") != std::string::npos)
+            e.find("attach <") != std::string::npos || e.find("animations <") != std::string::npos)
             problems.push_back(e);
     return out;
 }

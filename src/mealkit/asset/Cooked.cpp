@@ -9,7 +9,7 @@ namespace {
 constexpr u32 kModelMagic = 0x444D4B4Du;  // "MKMD"
 constexpr u32 kCameraMagic = 0x434D4B4Du; // "MKMC"
 // Bumped when a layout below or a written struct changes (sizes are checked too, so a struct change without a bump still fails safely)
-constexpr u32 kModelVersion = 8; // 2: material notes, 3: surface shader name, 4: its parameter values, 5: texture paths, 6: morph targets and cloth, 7: pieces, 8: collision
+constexpr u32 kModelVersion = 9; // 9: every skin, up to 256 joints, animation files; 2: material notes, 3: surface shader name, 4: its parameter values, 5: texture paths, 6: morph targets and cloth, 7: pieces, 8: collision
 constexpr u32 kCameraVersion = 1;
 
 struct Writer {
@@ -109,7 +109,11 @@ std::string writeCookedModel(const CookedModel& m) {
         w.pod(c.duration);
         w.array(c.poses);
         w.array(c.morphs);
+        w.array(c.keyed);
     }
+    w.pod(m.scale);
+    w.pod(static_cast<u32>(m.animations.size()));
+    for (const std::string& file : m.animations) w.text(file);
     w.array(m.materials);
     w.pod(static_cast<u32>(m.notes.size()));
     for (const MaterialNotes& note : m.notes) {
@@ -211,8 +215,12 @@ bool readCookedModel(std::string_view bytes, CookedModel& m, std::string& error)
         r.pod(c.duration);
         r.array(c.poses);
         r.array(c.morphs);
+        r.array(c.keyed);
         m.clips.push_back(std::move(c));
     }
+    r.pod(m.scale);
+    r.pod(n);
+    for (u32 i = 0; i < n && r.ok; ++i) r.text(m.animations.emplace_back());
     r.array(m.materials);
     r.pod(n);
     for (u32 i = 0; i < n && r.ok; ++i) {
@@ -307,7 +315,7 @@ bool readCookedModel(std::string_view bytes, CookedModel& m, std::string& error)
             m.attachPoints.push_back(std::move(p));
         }
     }
-    if (!r.ok || r.at != bytes.size() || m.lods.empty()) return error = "damaged cooked model", false;
+    if (!r.ok || r.at != bytes.size() || (m.lods.empty() && m.clips.empty())) return error = "damaged cooked model", false;
     return true;
 }
 
