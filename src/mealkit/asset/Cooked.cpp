@@ -1,4 +1,5 @@
 #include "mealkit/asset/Cooked.h"
+#include "mealkit/asset/Retarget.h"
 
 #include <cstring>
 #include <type_traits>
@@ -9,7 +10,7 @@ namespace {
 constexpr u32 kModelMagic = 0x444D4B4Du;  // "MKMD"
 constexpr u32 kCameraMagic = 0x434D4B4Du; // "MKMC"
 // Bumped when a layout below or a written struct changes (sizes are checked too, so a struct change without a bump still fails safely)
-constexpr u32 kModelVersion = 13; // 13: joint constraints; 12: matcap, rim light, hair highlight and face shadow map; 11: spring bones; 10: VRM and toon materials; 9: every skin, up to 256 joints, animation files; 2: material notes, 3: surface shader name, 4: its parameter values, 5: texture paths, 6: morph targets and cloth, 7: pieces, 8: collision
+constexpr u32 kModelVersion = 14; // 14: human bones; 13: joint constraints; 12: matcap, rim light, hair highlight and face shadow map; 11: spring bones; 10: VRM and toon materials; 9: every skin, up to 256 joints, animation files; 2: material notes, 3: surface shader name, 4: its parameter values, 5: texture paths, 6: morph targets and cloth, 7: pieces, 8: collision
 constexpr u32 kCameraVersion = 1;
 
 struct Writer {
@@ -100,7 +101,9 @@ std::string writeCookedModel(const CookedModel& m) {
         w.pod(j.parent);
         w.pod(j.rest);
         w.pod(j.inverseBind);
+        w.pod(j.tip);
     }
+    w.array(m.skeleton.human);
     w.pod(m.skeleton.root);
     w.array(m.skeleton.constraints);
     w.pod(static_cast<u32>(m.clips.size()));
@@ -233,8 +236,13 @@ bool readCookedModel(std::string_view bytes, CookedModel& m, std::string& error)
         r.pod(j.parent);
         r.pod(j.rest);
         r.pod(j.inverseBind);
+        r.pod(j.tip);
         m.skeleton.joints.push_back(std::move(j));
     }
+    r.array(m.skeleton.human);
+    if (!m.skeleton.human.empty() && m.skeleton.human.size() != kHumanBones) r.ok = false;
+    for (const i16 j : m.skeleton.human)
+        if (j < -1 || j >= static_cast<i32>(m.skeleton.joints.size())) r.ok = false;
     r.pod(m.skeleton.root);
     r.array(m.skeleton.constraints);
     for (const JointConstraint& c : m.skeleton.constraints)

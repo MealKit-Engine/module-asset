@@ -3,7 +3,7 @@
 @format module 1
 type engine
 name asset
-version 0.32.0
+version 0.33.0
 engine 0.9.78
 kind sim
 layer core
