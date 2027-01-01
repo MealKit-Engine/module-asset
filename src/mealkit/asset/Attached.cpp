@@ -1,6 +1,7 @@
 #include "mealkit/asset/Attached.h"
 
 #include "mealkit/asset/AnimStates.h"
+#include "mealkit/asset/ModelCache.h"
 #include "mealkit/core/Services.h"
 
 #include <algorithm>
@@ -138,6 +139,14 @@ void updateAttached(const std::vector<AttachedEffect>& effects, AttachedState& s
         // Between "on" and "off" it goes on, also when "on" comes again; without an "off" every "on" is a play of its own
         if (starts || line.off.empty()) s.order = order;
         s.on = on;
+        s.held = nullptr;
+        if (!line.model.empty()) {
+            const Model* held = effects[i].models ? effects[i].models->view(line.model) : nullptr; // also while it is off: loaded by the time it is drawn
+            if (on) s.held = held;
+            if (s.held) attachedPlace(effects[i].place, in, s.position, s.rotation);
+            else s.deform.reset(); // nothing of it swings on from where it was put away
+            continue;
+        }
         if (!line.trail()) {
             if (!on || !sink) continue;
             Vec3 position;

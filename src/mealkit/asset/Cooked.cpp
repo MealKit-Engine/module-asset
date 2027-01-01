@@ -219,12 +219,12 @@ std::string writeCookedModel(const CookedModel& m) {
         if (!m.effects.empty() || instances) { // the same
             w.pod(static_cast<u32>(m.effects.size()));
             for (const ImportEffect& e : m.effects) {
-                for (const std::string* s : {&e.effect, &e.point, &e.tip, &e.on, &e.off, &e.picture}) w.text(*s);
+                for (const std::string* s : {e.model.empty() ? &e.effect : &e.model, &e.point, &e.tip, &e.on, &e.off, &e.picture}) w.text(*s);
                 w.pod(e.seconds);
                 w.pod(e.color);
                 w.pod(e.colorEnd);
                 w.pod(static_cast<u8>(e.stay));
-                w.pod(static_cast<u8>(e.add));
+                w.pod(static_cast<u8>(e.model.empty() ? e.add : 2)); // 2: the first text is a held model
             }
         }
         if (instances) { // the same
@@ -422,7 +422,8 @@ bool readCookedModel(std::string_view bytes, CookedModel& m, std::string& error)
             r.pod(e.color);
             r.pod(e.colorEnd);
             r.pod(flags);
-            e.stay = flags[0] != 0, e.add = flags[1] != 0;
+            e.stay = flags[0] != 0, e.add = flags[1] == 1;
+            if (flags[1] == 2) e.model.swap(e.effect);
             if (!(e.seconds > 0.0f && e.seconds <= 10.0f)) r.ok = false;
             m.effects.push_back(std::move(e));
         }

@@ -773,6 +773,19 @@ TEST_CASE(asset, attached_effects) {
     TEST_CHECK(!lines[1].trail() && lines[1].effect == "torch" && lines[1].point == "tip" && lines[1].on.empty() && lines[2].stay && lines[3].colorEnd == 0x00FFFFFFu);
     TEST_CHECK(read("trail base tip 0 #FFFFFF\ntrail base tip 1 red\ntrail base 1 #FFFFFF\neffect torch\neffect torch tip add\neffect torch tip off Stop\n"
                     "effect torch tip on\ntrail base tip 1 #FFFFFF picture ../x.png\ntrail base tip 1 #GGFFFF\n").empty() && problems.size() == 9);
+    // Held models: lines of their own, read back from a cooked model as such
+    const std::vector<asset::ImportEffect> holds = read("hold models/sword.glb tip\nhold models/bow.glb tip on Draw off Sheathe stay\n");
+    TEST_CHECK(problems.empty() && holds.size() == 2 && holds[0].model == "models/sword.glb" && holds[0].point == "tip" && holds[0].effect.empty() && !holds[0].trail() &&
+               holds[1].on == "Draw" && holds[1].off == "Sheathe" && holds[1].stay);
+    TEST_CHECK(read("hold models/sword.glb\nhold ../sword.glb tip\nhold models/sword.glb tip add\nhold models/sword.glb tip off Sheathe\n").empty() && problems.size() == 4);
+    {
+        asset::CookedModel cooked, back;
+        std::string error;
+        cooked.lods.resize(1), cooked.attachPoints.resize(1), cooked.effects = holds;
+        cooked.effects.push_back(lines[0]);
+        TEST_CHECK(asset::readCookedModel(asset::writeCookedModel(cooked), back, error) && back.effects.size() == 3 && back.effects[0].model == "models/sword.glb" &&
+                   back.effects[0].effect.empty() && back.effects[1].stay && back.effects[1].off == "Sheathe" && back.effects[2].trail() && back.effects[2].add);
+    }
 
     // The events: on until "off", and no longer than the state lasts unless it stays
     asset::AnimStates states;

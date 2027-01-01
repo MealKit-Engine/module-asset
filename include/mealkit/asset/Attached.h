@@ -4,16 +4,19 @@
 #include "mealkit/asset/CollisionImport.h"
 #include "mealkit/asset/MeshData.h"
 
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
-// Particle effects and weapon trails that stay at a model's attach points, declared next to the model ("<model>.import", no code):
+// Particle effects, weapon trails and held models that stay at a model's attach points, declared next to the model ("<model>.import", no code):
 //   attach blade_base 0 0.1 0 0 0 0 hand.R
 //   attach blade_tip 0 1.1 0 0 0 0 hand.R
 //   trail blade_base blade_tip 0.25 #9FE8FF add on SwordOn off SwordOff
 //   effect sword_glow blade_tip on SwordOn off SwordOff
 //   effect torch blade_tip                               <- no "on": always
+//   attach grip 0 0 0 0 0 0 hand.R
+//   hold models/weapons/sword.glb grip                   <- or on Draw off Sheathe stay
 // The events are the animation state table's (assets/animation/<set>.anim, "event 0.2 SwordOn"). They play from deform() (asset/Deform.h), so wherever
 // a model is drawn with its DeformState: render::addDeformed, addModel with DeformStates, SceneDraw with options.deforms. For the events, give that
 // call the character's AnimInstance. View only, by view time: nothing of it is in the simulation, its hash or a replay.
@@ -21,6 +24,8 @@ namespace mealkit::asset {
 
 struct Model;
 struct AnimInstance;
+struct DeformState;
+class ModelCache;
 
 // A place on a model as the palette moves it
 struct AttachedPlace {
@@ -31,6 +36,7 @@ struct AttachedPlace {
 struct AttachedEffect {
     ImportEffect line;
     AttachedPlace place, tip; // tip: a trail's other edge
+    ModelCache* models = nullptr; // where a held model comes from (the cache that loaded this one)
 };
 // Finds the lines' attach points and joints. What can't be found is left out and said in problems (English)
 std::vector<AttachedEffect> linkEffects(const std::vector<ImportEffect>& lines, const std::vector<AttachPoint>& points, const Skeleton& skeleton,
@@ -61,6 +67,11 @@ struct AttachedState {
         u32 order = 0; // AnimInstance's, when it was switched on
         u32 picture = ~0u;
         std::vector<TrailPoint> points; // oldest first
+        // A held model: null while it is off, still loading or can't be read. Its place in the world, and what moves on it (made by render::addDeformed)
+        const Model* held = nullptr;
+        Vec3 position;
+        Quat rotation;
+        std::shared_ptr<DeformState> deform;
     };
     std::vector<Line> lines; // one per Model::effects
     u64 id = 0;
