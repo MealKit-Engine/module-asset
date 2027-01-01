@@ -152,11 +152,13 @@
 +asset/Deform.h:93 void DeformStates::clear()
 +asset/Deform.h:101 inline Vec3 windVelocity(Vec3 direction, f32 strength)  // The scene's wind (direction, strength 1 = a fresh breeze) as the speed cloth feels
 +asset/Fracture.h:11 inline sim::BreakShape breakShape(const Model& model)
- asset/MaterialInstance.h:20 inline constexpr std::string_view kMaterialInstanceSuffix
- asset/MaterialInstance.h:22 struct MaterialInstance
- asset/MaterialInstance.h:24 MaterialInstance::struct Color  // "<model file>.glb#<material name>"
- asset/MaterialInstance.h:32 bool parseMaterialInstance(std::string_view text, MaterialInstance& out, std::string& error)  // false and a reason (English) when the text isn't a material instance of this version
- asset/MaterialInstance.h:34 void applyMaterialInstance(const MaterialInstance& instance, MaterialData& material)  // The base material's values with the instance's own over them
+ asset/MaterialInstance.h:37 inline constexpr std::string_view kMaterialInstanceSuffix
+ asset/MaterialInstance.h:39 struct MaterialInstance
+ asset/MaterialInstance.h:41 MaterialInstance::struct Color  // "<model file>.glb#<material name>"
+ asset/MaterialInstance.h:47 MaterialInstance::enum class Outline : u8
+ asset/MaterialInstance.h:53 bool parseMaterialInstance(std::string_view text, MaterialInstance& out, std::string& error)  // false and a reason (English) when the text isn't a material instance of this version
+ asset/MaterialInstance.h:55 void applyMaterialInstance(const MaterialInstance& instance, MaterialData& material)  // The base material's values with the instance's own over them, but its pictures: see kMa...
+ asset/MaterialInstance.h:58 struct MaterialPicture  // The picture lines: each one's value, what it is used for and its field of MaterialData
  asset/MeshData.h:14 struct Vertex  // 36 bytes (docs/DECISIONS.md 2026-10-21 "Vertex format"): texture coordinates are two ha...
  asset/MeshData.h:25 u32 packHalf2(f32 u, f32 v)  // two floats → two halfs (rounded, out of range becomes infinity)
  asset/MeshData.h:28 struct SkinWeights  // Four joints of a skinned vertex (skeletal animation): indices u8 ×4, weights unorm8 ×4...
@@ -181,56 +183,59 @@
  asset/MeshData.h:86 inline constexpr u32 kMaterialWater  // Water surface (a horizontal sheet): vertex waves, two scrolling detail normals, Fresnel...
  asset/MeshData.h:89 inline constexpr u32 kMaterialCloth  // Cloth (asset/Cloth.h): capes, flags, banners.
  asset/MeshData.h:91 inline constexpr u32 kMaterialUnlit  // Unlit (glTF KHR_materials_unlit): the base color as it is, whatever light there is
- asset/MeshData.h:93 struct MaterialData
- asset/MeshData.h:150 struct SurfaceValue  // What the importer knows about a material besides what is drawn (cooked with the model,...
- asset/MeshData.h:158 inline bool isAssetRelativePath(const std::string& p)  // A path under assets that stays there: no drive, no leading slash, no ".."
- asset/MeshData.h:164 enum class MtoonOutline : u32  // The values of a VRM avatar's MToon material, as VRMC_materials_mtoon 1.0 means them (0....
- asset/MeshData.h:165 struct MtoonData  // outlineWidth: meters, or a part of the screen's height
- asset/MeshData.h:185 struct MaterialNotes
- asset/MeshData.h:195 enum class TextureUsage : u8  // Model textures (render/TextureCache.h compresses them): what a glTF slot is used for
- asset/MeshData.h:202 enum class TextureFormat : u8  // Block-compressed texture formats.
- asset/MeshData.h:204 struct CompressedTexture
+ asset/MeshData.h:94 inline constexpr u32 kMaterialToon  // Toon look of its own, VRM's MToon shading, under the Pbr and Toon lighting models alike...
+ asset/MeshData.h:96 inline constexpr u32 kOutlineWorld  // MaterialData::outlineWidthMode
+ asset/MeshData.h:97 inline constexpr u32 kOutlineScreen  // outlineWidth in meters
+ asset/MeshData.h:99 struct MaterialData
+ asset/MeshData.h:171 struct SurfaceValue  // What the importer knows about a material besides what is drawn (cooked with the model,...
+ asset/MeshData.h:179 inline bool isAssetRelativePath(const std::string& p)  // A path under assets that stays there: no drive, no leading slash, no ".."
+ asset/MeshData.h:185 enum class MtoonOutline : u32  // The values of a VRM avatar's MToon material, as VRMC_materials_mtoon 1.0 means them (0....
+ asset/MeshData.h:186 struct MtoonData  // outlineWidth: meters, or a part of the screen's height
+ asset/MeshData.h:206 struct MaterialNotes
+ asset/MeshData.h:216 enum class TextureUsage : u8  // Model textures (render/TextureCache.h compresses them): what a glTF slot is used for
+ asset/MeshData.h:223 enum class TextureFormat : u8  // Block-compressed texture formats.
+ asset/MeshData.h:225 struct CompressedTexture
 +asset/ModelCache.h:27 inline constexpr u32 kMaxLods
 +asset/ModelCache.h:30 struct MaterialTextureInfo  // One texture slot of a material, as loaded (size and format after compression)
 +asset/ModelCache.h:37 struct MaterialInfo  // Read-only description of a loaded model's material (the [Materials] page of [Look Dev];...
-+asset/ModelCache.h:53 inline constexpr u32 kMaxPieces  // One piece of a model that breaks (Blender objects with the custom property "mealkit_pie...
-+asset/ModelCache.h:54 struct ModelPiece  // per model, the rest is ignored with a warning
-+asset/ModelCache.h:63 struct Model
-+asset/ModelCache.h:73 const AttachPoint* Model::attachPoint(std::string_view name) const  // named places on its joints (<model>.import; asset/Animation.h attachPlace)
-+asset/ModelCache.h:95 bool Model::skinned() const  // <model>.import "scale"
-+asset/ModelCache.h:101 bool Model::deforms() const  // a VRM avatar's bones, expressions and eyes (asset/Vrm.h)
-+asset/ModelCache.h:109 struct Terrain  // Heightmap of a terrain object (asset/Terrain.h) + its view chunk meshes (kTerrainLods p...
-+asset/ModelCache.h:132 std::string modelSchemaJson()  // Schema (JSON) telling external tools the supported model range.
-+asset/ModelCache.h:138 void applyMaterialExtras(const char* json, MaterialData& material, std::vector<std::string>& problems, std::string* surface = nullptr, st...  // "mealkit_<key>" in glTF material extras (JSON object) → style preset material features...
-+asset/ModelCache.h:141 class ModelCache
-+asset/ModelCache.h:144 void ModelCache::setGpu(ModelGpu* gpu)  // Without one (headless), only CPU data (bounds, hull, hash) is made.
-+asset/ModelCache.h:145 bool ModelCache::hasGpu() const
-+asset/ModelCache.h:149 const Model* ModelCache::get(const std::string& path)  // Loaded on first request and served from the cache after that.
-+asset/ModelCache.h:156 const Model* ModelCache::withMaterial(const std::string& path, const std::string& material)  // The model at path drawn with one material of a model file (scene::kMaterialField, "<mod...
-+asset/ModelCache.h:161 void ModelCache::setStreaming(bool on)  // Streaming (docs/DECISIONS.md 2026-12-16 "Async asset streaming"), for drawing only.
-+asset/ModelCache.h:162 bool ModelCache::streaming() const
-+asset/ModelCache.h:163 const Model* ModelCache::view(const std::string& path)
-+asset/ModelCache.h:166 u32 ModelCache::pump(f64 budgetMs)  // Once per frame on the main thread: uploads finished models while the time spent is unde...
-+asset/ModelCache.h:167 u32 ModelCache::pending() const
-+asset/ModelCache.h:168 MeshId ModelCache::boxMesh()
-+asset/ModelCache.h:172 u32 ModelCache::environment(const std::string& hdriPath)  // default box with side 1 Sky HDRI (scene environment hdri, path relative to assets) → re...
-+asset/ModelCache.h:174 u32 ModelCache::probe(const std::string& probePath)  // Reflection probe file (.mkprobe relative to assets) → renderer probe index.
-+asset/ModelCache.h:177 u32 ModelCache::lut(const std::string& lutPath)  // Color grading LUT (scene environment post.lut, .cube relative to assets) → renderer LUT...
-+asset/ModelCache.h:179 void ModelCache::setProbeLimit(u32 count)  // Probes per scene (project setting probeMaxCount; render::probes also clamps to the rend...
-+asset/ModelCache.h:180 u32 ModelCache::probeLimit() const
-+asset/ModelCache.h:185 std::vector<std::string> ModelCache::reloadChanged()  // Asset hot reload (editor edit mode): rereads model files that were ever requested and h...
-+asset/ModelCache.h:188 void ModelCache::setKindSettings(const ModelKindSettings (&settings)[kModelKindCount])  // Per-kind draw settings (mealkit.project, game::modelKindSettings)
-+asset/ModelCache.h:189 const ModelKindSettings& ModelCache::kindSettings(ModelKind kind) const
-+asset/ModelCache.h:192 MeshId ModelCache::pickLod(const Model& model, Vec3 cameraPos, Vec3 position, Vec3 scale) const  // Picks the LOD by on-screen size.
-+asset/ModelCache.h:196 Terrain* ModelCache::terrain(const std::string& path)  // Terrain heightmap (path relative to assets): loaded on first request, nullptr if missin...
-+asset/ModelCache.h:199 bool ModelCache::buildTerrainMeshes(Terrain& terrain, Vec3 size)  // Builds the terrain's stale chunk meshes for this box size (first use, edits, a new size).
-+asset/ModelCache.h:202 void ModelCache::applyTerrainLook(Terrain& terrain, const scene::TerrainFields& look)  // Applies a terrain object's look fields (layers model, splat map, tiling, rules): makes...
-+asset/ModelCache.h:205 ModelCache::struct ScatterEntry  // Scatter layer instances (.scatter relative to assets): loaded on first request; a missi...
-+asset/ModelCache.h:208 ScatterEntry& ModelCache::scatter(const std::string& path)
-+asset/ModelCache.h:211 u64 ModelCache::hashModels(const scene::Scene& scene)  // Hash of the simulation data of the models the scene references: physics hull points, co...
-+asset/ModelCache.h:213 static std::string ModelCache::resolve(const std::string& path)
-+asset/ModelCache.h:214 static std::string ModelCache::assetsRoot()  // path relative to assets → real file path
-+asset/ModelCache.h:217 ModelCache::ModelCache()
++asset/ModelCache.h:54 inline constexpr u32 kMaxPieces  // One piece of a model that breaks (Blender objects with the custom property "mealkit_pie...
++asset/ModelCache.h:55 struct ModelPiece  // per model, the rest is ignored with a warning
++asset/ModelCache.h:64 struct Model
++asset/ModelCache.h:74 const AttachPoint* Model::attachPoint(std::string_view name) const  // named places on its joints (<model>.import; asset/Animation.h attachPlace)
++asset/ModelCache.h:96 bool Model::skinned() const  // <model>.import "scale"
++asset/ModelCache.h:102 bool Model::deforms() const  // a VRM avatar's bones, expressions and eyes (asset/Vrm.h)
++asset/ModelCache.h:110 struct Terrain  // Heightmap of a terrain object (asset/Terrain.h) + its view chunk meshes (kTerrainLods p...
++asset/ModelCache.h:133 std::string modelSchemaJson()  // Schema (JSON) telling external tools the supported model range.
++asset/ModelCache.h:139 void applyMaterialExtras(const char* json, MaterialData& material, std::vector<std::string>& problems, std::string* surface = nullptr, st...  // "mealkit_<key>" in glTF material extras (JSON object) → style preset material features...
++asset/ModelCache.h:142 class ModelCache
++asset/ModelCache.h:145 void ModelCache::setGpu(ModelGpu* gpu)  // Without one (headless), only CPU data (bounds, hull, hash) is made.
++asset/ModelCache.h:146 bool ModelCache::hasGpu() const
++asset/ModelCache.h:150 const Model* ModelCache::get(const std::string& path)  // Loaded on first request and served from the cache after that.
++asset/ModelCache.h:157 const Model* ModelCache::withMaterial(const std::string& path, const std::string& material)  // The model at path drawn with one material of a model file (scene::kMaterialField, "<mod...
++asset/ModelCache.h:162 void ModelCache::setStreaming(bool on)  // Streaming (docs/DECISIONS.md 2026-12-16 "Async asset streaming"), for drawing only.
++asset/ModelCache.h:163 bool ModelCache::streaming() const
++asset/ModelCache.h:164 const Model* ModelCache::view(const std::string& path)
++asset/ModelCache.h:167 u32 ModelCache::pump(f64 budgetMs)  // Once per frame on the main thread: uploads finished models while the time spent is unde...
++asset/ModelCache.h:168 u32 ModelCache::pending() const
++asset/ModelCache.h:169 MeshId ModelCache::boxMesh()
++asset/ModelCache.h:173 u32 ModelCache::environment(const std::string& hdriPath)  // default box with side 1 Sky HDRI (scene environment hdri, path relative to assets) → re...
++asset/ModelCache.h:175 u32 ModelCache::probe(const std::string& probePath)  // Reflection probe file (.mkprobe relative to assets) → renderer probe index.
++asset/ModelCache.h:178 u32 ModelCache::lut(const std::string& lutPath)  // Color grading LUT (scene environment post.lut, .cube relative to assets) → renderer LUT...
++asset/ModelCache.h:180 void ModelCache::setProbeLimit(u32 count)  // Probes per scene (project setting probeMaxCount; render::probes also clamps to the rend...
++asset/ModelCache.h:181 u32 ModelCache::probeLimit() const
++asset/ModelCache.h:186 std::vector<std::string> ModelCache::reloadChanged()  // Asset hot reload (editor edit mode): rereads model files that were ever requested and h...
++asset/ModelCache.h:189 void ModelCache::setKindSettings(const ModelKindSettings (&settings)[kModelKindCount])  // Per-kind draw settings (mealkit.project, game::modelKindSettings)
++asset/ModelCache.h:190 const ModelKindSettings& ModelCache::kindSettings(ModelKind kind) const
++asset/ModelCache.h:193 MeshId ModelCache::pickLod(const Model& model, Vec3 cameraPos, Vec3 position, Vec3 scale) const  // Picks the LOD by on-screen size.
++asset/ModelCache.h:197 Terrain* ModelCache::terrain(const std::string& path)  // Terrain heightmap (path relative to assets): loaded on first request, nullptr if missin...
++asset/ModelCache.h:200 bool ModelCache::buildTerrainMeshes(Terrain& terrain, Vec3 size)  // Builds the terrain's stale chunk meshes for this box size (first use, edits, a new size).
++asset/ModelCache.h:203 void ModelCache::applyTerrainLook(Terrain& terrain, const scene::TerrainFields& look)  // Applies a terrain object's look fields (layers model, splat map, tiling, rules): makes...
++asset/ModelCache.h:206 ModelCache::struct ScatterEntry  // Scatter layer instances (.scatter relative to assets): loaded on first request; a missi...
++asset/ModelCache.h:209 ScatterEntry& ModelCache::scatter(const std::string& path)
++asset/ModelCache.h:212 u64 ModelCache::hashModels(const scene::Scene& scene)  // Hash of the simulation data of the models the scene references: physics hull points, co...
++asset/ModelCache.h:214 static std::string ModelCache::resolve(const std::string& path)
++asset/ModelCache.h:215 static std::string ModelCache::assetsRoot()  // path relative to assets → real file path
++asset/ModelCache.h:218 ModelCache::ModelCache()
 +asset/ModelCollision.h:17 inline physics::BodyId createModelBody(physics::PhysicsWorld& world, const Model* model, Vec3 scale, const physics::BodyDesc& desc)  // model = nullptr: a box of the object's size.
  asset/ModelGpu.h:13 using TextureCompressor = bool (*)(const void* encoded, size_t bytes, TextureUsage usage, CompressedTexture& out, std::string& error)  // Texture compression for model import (render::loadCompressedTexture, front end).
  asset/ModelGpu.h:15 class ModelGpu
@@ -241,9 +246,10 @@
  asset/ModelGpu.h:23 virtual void ModelGpu::setMaterialSurface(u32 material, const std::string& name, const std::vector<SurfaceValue>& values)  // terrain looks change in place Draws the material with the project's surface shader of t...
  asset/ModelGpu.h:26 virtual u32 ModelGpu::createTexture(const CompressedTexture& texture)
  asset/ModelGpu.h:27 virtual TextureCompressor ModelGpu::textureCompressor() const  // kNoTexture on failure
- asset/ModelGpu.h:29 virtual u32 ModelGpu::createEnvironment(const std::string& file, std::string& error)  // Files resolved under assets/ → renderer indices.
- asset/ModelGpu.h:30 virtual u32 ModelGpu::createProbe(const std::string& file, std::string& error)  // sky HDRI (.hdr or cooked .mkenv)
- asset/ModelGpu.h:31 virtual u32 ModelGpu::createLut(const std::string& file, std::string& error)  // baked reflection probe (.mkprobe)
+ asset/ModelGpu.h:29 virtual u32 ModelGpu::pictureTexture(const std::string& path, TextureUsage usage)  // A picture file under assets/ ("textures/face_shade.png") for a material: read again whe...
+ asset/ModelGpu.h:31 virtual u32 ModelGpu::createEnvironment(const std::string& file, std::string& error)  // Files resolved under assets/ → renderer indices.
+ asset/ModelGpu.h:32 virtual u32 ModelGpu::createProbe(const std::string& file, std::string& error)  // sky HDRI (.hdr or cooked .mkenv)
+ asset/ModelGpu.h:33 virtual u32 ModelGpu::createLut(const std::string& file, std::string& error)  // baked reflection probe (.mkprobe)
 +asset/NavMeshBake.h:15 bool bakeNavMesh(const Vec3* triangles, u32 triangleCount, const NavMeshBakeSettings& settings, sim::NavMesh& out)  // triangles: 3 corners per triangle in meters, front faces wound so cross(b - a, c - a) p...
 +asset/RootMotion.h:24 inline constexpr const char* kMotionTable
 +asset/RootMotion.h:36 struct RootStep  // Travel since the start in whole millimeters, x right, y up, z forward of the character

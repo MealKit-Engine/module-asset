@@ -173,7 +173,7 @@ void addBone(VrmSource& out, const cgltf_data& data, std::string name, i32 node)
     out.bones.emplace_back(std::move(name), static_cast<u32>(node));
 }
 
-// Pictures of MToon that nothing draws yet
+// Pictures of MToon that nothing draws
 void unused(VrmSource::Material& m, const Json& textures, std::initializer_list<std::pair<const char*, const char*>> names) {
     for (const auto& [key, what] : names)
         if (const Json& t = textures[key]; t.index() >= 0 || t["index"].index() >= 0) m.ignored.push_back(std::string("the MToon ") + what + " picture is not supported (ignored)");
@@ -184,6 +184,9 @@ void readMtoon(const Json& j, VrmSource::Material& out) {
     m.used = 1;
     color(j["shadeColorFactor"], m.shadeColor);
     out.shade = j["shadeMultiplyTexture"]["index"].index();
+    out.shift = j["shadingShiftTexture"]["index"].index();
+    out.shiftScale = j["shadingShiftTexture"]["scale"].real(1.0f);
+    out.outlineWidth = j["outlineWidthMultiplyTexture"]["index"].index();
     m.shadingShift = j["shadingShiftFactor"].real(m.shadingShift);
     m.shadingToony = j["shadingToonyFactor"].real(m.shadingToony);
     m.giEqualization = j["giEqualizationFactor"].real(m.giEqualization);
@@ -202,8 +205,7 @@ void readMtoon(const Json& j, VrmSource::Material& out) {
     m.uvScroll[0] = j["uvAnimationScrollXSpeedFactor"].real(0.0f);
     m.uvScroll[1] = j["uvAnimationScrollYSpeedFactor"].real(0.0f);
     m.uvRotation = j["uvAnimationRotationSpeedFactor"].real(0.0f);
-    unused(out, j, {{"shadingShiftTexture", "shading shift"}, {"matcapTexture", "matcap"}, {"rimMultiplyTexture", "rim"},
-                    {"outlineWidthMultiplyTexture", "outline width"}, {"uvAnimationMaskTexture", "uv animation mask"}});
+    unused(out, j, {{"matcapTexture", "matcap"}, {"rimMultiplyTexture", "rim"}, {"uvAnimationMaskTexture", "uv animation mask"}});
 }
 
 // A shader of 0.x by its name, with Unity's property names
@@ -230,6 +232,7 @@ void readMaterial0(const Json& j, cgltf_material& gltf, VrmSource::Material& out
     color(vector["_ShadeColor"], m.shadeColor, true);
     out.shade = picture["_ShadeTexture"].index();
     if (out.shade < 0) out.shade = picture["_MainTex"].index();
+    out.outlineWidth = picture["_OutlineWidthTexture"].index(); // 0.x reads its red channel, 1.0 green: these pictures are gray
     // 0.x: lit from `shift` up to a place between 1 and `shift`. 1.0: the middle of that and how narrow it is
     const f32 shift = number["_ShadeShift"].real(0.0f), toony = number["_ShadeToony"].real(0.9f), lit = 1.0f + (shift - 1.0f) * toony;
     m.shadingShift = std::clamp(-(lit + shift) * 0.5f, -1.0f, 1.0f);
@@ -250,8 +253,7 @@ void readMaterial0(const Json& j, cgltf_material& gltf, VrmSource::Material& out
     m.uvScroll[0] = number["_UvAnimScrollX"].real(0.0f);
     m.uvScroll[1] = -number["_UvAnimScrollY"].real(0.0f);
     m.uvRotation = number["_UvAnimRotation"].real(0.0f) * 6.2831853f;
-    unused(out, picture, {{"_ReceiveShadowTexture", "shadow receiving"}, {"_ShadingGradeTexture", "shading grade"}, {"_SphereAdd", "matcap"}, {"_RimTexture", "rim"},
-                          {"_OutlineWidthTexture", "outline width"}, {"_UvAnimMaskTexture", "uv animation mask"}});
+    unused(out, picture, {{"_ReceiveShadowTexture", "shadow receiving"}, {"_ShadingGradeTexture", "shading grade"}, {"_SphereAdd", "matcap"}, {"_RimTexture", "rim"}, {"_UvAnimMaskTexture", "uv animation mask"}});
 }
 
 void readVrm0(const Json& vrm, cgltf_data& data, VrmSource& out) {
@@ -343,7 +345,8 @@ void readVrm(cgltf_data& data, VrmSource& out) {
     else if (one) readVrm1(vrm, data, out);
     else readVrm0(vrm, data, out);
     for (VrmSource::Material& m : out.materials)
-        if (m.shade >= 0 && static_cast<cgltf_size>(m.shade) >= data.textures_count) m.shade = -1;
+        for (i32* t : {&m.shade, &m.shift, &m.outlineWidth})
+            if (*t >= 0 && static_cast<cgltf_size>(*t) >= data.textures_count) *t = -1;
     for (cgltf_size i = 0; i < data.materials_count; ++i) {
         cgltf_material& m = data.materials[i];
         if (out.materials[i].mtoon.used) m.unlit = 0; // what the file names for programs without MToon
@@ -357,6 +360,22 @@ void readVrm(cgltf_data& data, VrmSource& out) {
         for (f32& c : m.emissive_factor) c = 0.0f;
         m.has_clearcoat = 0;
     }
+}
+
+void applyMtoon(const MtoonData& m, MaterialData& out) {
+    out.features |= kMaterialToon;
+    std::copy(std::begin(m.shadeColor), std::end(m.shadeColor), out.shadeColor);
+    out.shadingShift = m.shadingShift;
+    out.shadingToony = m.shadingToony;
+    out.giEqualization = m.giEqualization;
+    out.receiveShadow = m.receiveShadow;
+    if (m.outline == MtoonOutline::None || m.outlineWidth <= 0.0f) return;
+    out.features |= kMaterialOutline;
+    out.outlineWidthMode = m.outline == MtoonOutline::Screen ? kOutlineScreen : kOutlineWorld;
+    out.outlineWidth = m.outlineWidth;
+    std::copy(std::begin(m.outlineColor), std::end(m.outlineColor), out.outlineColor);
+    out.outlineLightingMix = m.outlineLightingMix;
+    out.outlineSmoothNormals = 1;
 }
 
 } // namespace mealkit::asset

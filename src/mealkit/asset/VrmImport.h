@@ -23,7 +23,8 @@ struct VrmSource {
     std::vector<std::vector<Bind>> binds;           // per data.expressions
     struct Material {
         MtoonData mtoon;      // its pictures are not loaded yet: see shade
-        i32 shade = -1;       // glTF texture of the shade color
+        i32 shade = -1, shift = -1, outlineWidth = -1; // glTF textures
+        f32 shiftScale = 1.0f;
         std::vector<std::string> ignored;
     };
     std::vector<Material> materials; // per glTF material, also for MToon in a file that is no VRM
@@ -33,5 +34,7 @@ struct VrmSource {
 // Also puts into the glTF materials what 0.x keeps in its own list only: unlit shaders, the place of the textures. What MToon
 // and unlit materials don't have is taken out of theirs (metallic and such)
 void readVrm(cgltf_data& data, VrmSource& out);
+// The values the renderer draws MToon with: kMaterialToon and the outline. Rim light, matcap and moving textures are not among them. Pictures are the caller's
+void applyMtoon(const MtoonData& m, MaterialData& out);
 
 } // namespace mealkit::asset

@@ -1136,10 +1136,17 @@ bool importModel(const std::string& path, CookedModel& model, TextureCompressor 
                 if (m->alpha_mode == cgltf_alpha_mode_blend) md.features |= kMaterialBlend;
                 if (m->double_sided) md.features |= kMaterialDoubleSided;
                 if (const VrmSource::Material* toon = materials.mtoon(m)) {
+                    const auto picture = [&](i32 index, TextureUsage usage) {
+                        cgltf_texture_view view{};
+                        if (index >= 0) view.texture = &data->textures[index];
+                        return texture(view, usage);
+                    };
                     model.notes[materialIndex].mtoon = toon->mtoon;
-                    cgltf_texture_view shade{};
-                    if (toon->shade >= 0) shade.texture = &data->textures[toon->shade];
-                    model.notes[materialIndex].mtoon.shadeTexture = texture(shade, TextureUsage::Color);
+                    applyMtoon(toon->mtoon, md);
+                    md.shadeMultiplyTexture = model.notes[materialIndex].mtoon.shadeTexture = picture(toon->shade, TextureUsage::Color);
+                    md.shadingShiftTexture = picture(toon->shift, TextureUsage::Linear);
+                    md.shadingShiftTextureScale = toon->shiftScale;
+                    if (md.features & kMaterialOutline) md.outlineWidthMultiplyTexture = picture(toon->outlineWidth, TextureUsage::Linear);
                     ignored.insert(ignored.end(), toon->ignored.begin(), toon->ignored.end());
                 } else if (m->unlit) {
                     md.features |= kMaterialUnlit;

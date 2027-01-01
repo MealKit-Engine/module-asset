@@ -238,6 +238,8 @@ namespace {
 // Keeps the materials each uploaded mesh's vertices are on
 struct RecordingGpu final : asset::ModelGpu {
     std::vector<std::set<u16>> meshes;
+    std::vector<asset::MaterialData> data{{}}; // by material index
+    std::vector<std::string> pictures;
     u32 materials = 0;
     asset::MeshId createMesh(const asset::MeshData& mesh) override {
         std::set<u16> used;
@@ -246,7 +248,9 @@ struct RecordingGpu final : asset::ModelGpu {
         return static_cast<asset::MeshId>(meshes.size() - 1);
     }
     void replaceMesh(asset::MeshId, const asset::MeshData&) override {}
-    u32 createMaterial(const asset::MaterialData&) override { return ++materials; }
+    u32 createMaterial(const asset::MaterialData& m) override { return data.push_back(m), ++materials; }
+    void updateMaterial(u32 index, const asset::MaterialData& m) override { data[index] = m; }
+    u32 pictureTexture(const std::string& path, asset::TextureUsage) override { return pictures.push_back(path), static_cast<u32>(pictures.size()); }
     u32 createTexture(const asset::CompressedTexture&) override { return asset::kNoTexture; }
     asset::TextureCompressor textureCompressor() const override { return nullptr; }
     u32 createEnvironment(const std::string&, std::string&) override { return 0; }
@@ -298,6 +302,43 @@ TEST_CASE(asset, material_variant) {
     TEST_CHECK(again != only && models.withMaterial(model, paint + "#red #2") == red && gpu.meshes[red->lods[0]] == again);
 }
 
+// A material instance file's toon look and outline, and changes of it while it is in use
+TEST_CASE(asset, material_instance_toon) {
+    const std::string dir = executableDirectory() + "/test_instance";
+    const f32 corners[9] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    const std::string model = dir + "/tri.gltf", red = dir + "/red.material", picture = dir + "/shade.png";
+    TEST_CHECK(createDirectories(dir) && writeTextFile(dir + "/tri.bin", std::string(reinterpret_cast<const char*>(corners), sizeof(corners))));
+    TEST_CHECK(writeTextFile(model, R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"buffers":[{"uri":"tri.bin","byteLength":36}],
+"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+"materials":[{"name":"a","extras":{"mealkit_toon":0.25}}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}]})"));
+    const std::string head = "@format material 1\nbase " + model + "#a\n";
+    TEST_CHECK(writeTextFile(red, head + "shadeColor 0.5 0 0\nshadeMultiplyTexture textures/shade.png\n"));
+    RecordingGpu gpu;
+    asset::ModelCache models;
+    models.setGpu(&gpu);
+    const asset::Model* base = models.get(model);
+    const asset::Model* out = models.withMaterial(model, red);
+    TEST_CHECK(base && out && out != base);
+    if (!base || !out || out == base) return;
+    const u32 index = *gpu.meshes[out->lods[0]].begin();
+    TEST_CHECK((gpu.data[index].features & asset::kMaterialToon) && gpu.data[index].shadingToony == 0.25f && gpu.data[index].shadeColor[0] == 0.5f);
+    TEST_CHECK(gpu.pictures == std::vector<std::string>{"textures/shade.png"} && gpu.data[index].shadeMultiplyTexture == 1);
+    // A color changes the material in place; an outline with smoothed normals needs the meshes made again, once
+    const auto rewrite = [&](const std::string& lines) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        return writeTextFile(red, head + lines) && models.reloadChanged().size() == 1;
+    };
+    asset::MeshId mesh = out->lods[0];
+    TEST_CHECK(rewrite("shadeColor 0 1 0\nshadeMultiplyTexture none\n") && out->lods[0] == mesh && gpu.data[index].shadeColor[1] == 1.0f && gpu.data[index].shadeMultiplyTexture == asset::kNoTexture);
+    TEST_CHECK(rewrite("outlineWidthMode screenCoordinates\noutlineWidth 0.002\noutlineSmoothNormals 1\n") && out->lods[0] != mesh && out == models.withMaterial(model, red));
+    TEST_CHECK((gpu.data[index].features & asset::kMaterialOutline) && gpu.data[index].outlineWidthMode == asset::kOutlineScreen && gpu.data[index].outlineWidth == 0.002f);
+    mesh = out->lods[0];
+    TEST_CHECK(rewrite("outlineWidthMode worldCoordinates\noutlineSmoothNormals 1\n") && out->lods[0] == mesh && gpu.data[index].outlineWidthMode == asset::kOutlineWorld);
+    // Only the picture changes
+    TEST_CHECK(writeTextFile(picture, "a") && rewrite("shadeMultiplyTexture " + std::string("textures/shade.png") + "\n"));
+    TEST_CHECK(models.reloadChanged().empty());
+}
+
 TEST_CASE(asset, material_instance_text) {
     asset::MaterialInstance m;
     std::string error;
@@ -308,6 +349,21 @@ TEST_CASE(asset, material_instance_text) {
     asset::applyMaterialInstance(m, d);
     TEST_CHECK(d.baseColor[1] == 0.0f && d.roughness == 0.25f && d.metallic == 0.5f);
     TEST_CHECK(!asset::parseMaterialInstance("base a.glb#red\n", m, error) && !asset::parseMaterialInstance("@format material 1\n", m, error));
+    // Toon look and outline: every line, as MkRender writes them
+    const std::string head = "@format material 1\nbase a.glb#red\n";
+    TEST_CHECK(asset::parseMaterialInstance(head + "toon 1\noutlineSmoothNormals 1\noutlineWidthMode screenCoordinates\nshadeColor 0.6 0.3 0.4\noutlineColor 0.1 0 0.2\nshadingShift -0.1\n"
+                                            "shadingToony 0.8\nshadingShiftTextureScale 2\ngiEqualization 0.7\nreceiveShadow 0.5\noutlineWidth 0.002\noutlineLightingMix 0.25\n"
+                                            "shadeMultiplyTexture textures/shade.png\nshadingShiftTexture none\nshadingRampTexture textures/a ramp.png\noutlineWidthMultiplyTexture textures/w.png\n", m, error));
+    asset::MaterialData t;
+    asset::applyMaterialInstance(m, t);
+    TEST_CHECK(t.features == (asset::kMaterialToon | asset::kMaterialOutline) && t.outlineWidthMode == asset::kOutlineScreen && t.outlineSmoothNormals == 1 && t.shadeColor[2] == 0.4f && t.outlineColor[2] == 0.2f);
+    TEST_CHECK(t.shadingShift == -0.1f && t.shadingToony == 0.8f && t.shadingShiftTextureScale == 2.0f && t.giEqualization == 0.7f && t.receiveShadow == 0.5f && t.outlineWidth == 0.002f && t.outlineLightingMix == 0.25f);
+    TEST_CHECK(m.shadeMultiplyTexture == "textures/shade.png" && m.shadingShiftTexture == "" && m.shadingRampTexture == "textures/a ramp.png" && m.outlineWidthMultiplyTexture);
+    TEST_CHECK(asset::parseMaterialInstance(head + "toon 0\noutlineWidthMode none\n", m, error));
+    asset::applyMaterialInstance(m, t);
+    TEST_CHECK(t.features == 0 && t.shadingToony == 0.8f);
+    for (const char* bad : {"toon yes\n", "outlineWidthMode thick\n", "shadeColor 1 1\n", "shadingShift\n", "shadingRampTexture ../ramp.png\n"})
+        TEST_CHECK(!asset::parseMaterialInstance(head + bad, m, error));
 }
 
 // Import settings (<model>.import): parsing, the content hash, cooking and the bodies made from them
@@ -1032,7 +1088,7 @@ GltfFile avatar(bool one) {
     const std::string picture = R"(,"images":[{"bufferView":0,"mimeType":"image/png"}],"textures":[{"source":0},{"source":0}])";
     if (one)
         f.more = picture + R"(,"materials":[{"name":"skin","pbrMetallicRoughness":{"baseColorTexture":{"index":0}},"extensions":{"KHR_materials_unlit":{},
-"VRMC_materials_mtoon":{"specVersion":"1.0","shadeColorFactor":[0.5,0.25,0.125],"shadeMultiplyTexture":{"index":1},"shadingToonyFactor":0.8,"outlineWidthMode":"worldCoordinates","outlineWidthFactor":0.002,"matcapTexture":{"index":0}}}},
+"VRMC_materials_mtoon":{"specVersion":"1.0","shadeColorFactor":[0.5,0.25,0.125],"shadeMultiplyTexture":{"index":1},"shadingToonyFactor":0.8,"shadingShiftTexture":{"index":1,"scale":0.5},"outlineWidthMode":"worldCoordinates","outlineWidthFactor":0.002,"outlineWidthMultiplyTexture":{"index":0},"matcapTexture":{"index":0}}}},
 {"name":"cloth","emissiveFactor":[1,1,1],"normalTexture":{"index":0},"pbrMetallicRoughness":{"baseColorTexture":{"index":1,"texCoord":0,"extensions":{"KHR_texture_transform":{"texCoord":1,"offset":[0.25,0.5],"scale":[2,3]}}}},"extensions":{"KHR_materials_unlit":{}}}],
 "extensions":{"VRMC_vrm":{"specVersion":"1.0","humanoid":{"humanBones":{"hips":{"node":0},"head":{"node":1},"leftEye":{"node":2},"rightEye":{"node":3},"jaw":{"node":99}}},
 "expressions":{"preset":{"aa":{"morphTargetBinds":[{"node":4,"index":0,"weight":1}]},
@@ -1082,8 +1138,13 @@ TEST_CASE(asset, vrm) {
 
         const size_t skin = m[one].notes[0].name == "skin" ? 0 : 1, cloth = 1 - skin;
         const asset::MtoonData& toon = m[one].notes[skin].mtoon;
-        TEST_CHECK(toon.used && toon.shadeTexture == m[one].materials[skin].baseColorTexture && m[one].textures.size() == 1 && toon.outline == asset::MtoonOutline::World && std::abs(toon.outlineWidth - 0.002f) < 1e-6f && !m[one].notes[skin].ignored.empty());
+        TEST_CHECK(toon.used && toon.shadeTexture == m[one].materials[skin].baseColorTexture && m[one].textures.size() == (one ? 2u : 1u) && toon.outline == asset::MtoonOutline::World && std::abs(toon.outlineWidth - 0.002f) < 1e-6f && !m[one].notes[skin].ignored.empty());
         TEST_CHECK(std::abs(toon.shadeColor[1] - (one ? 0.25f : 0.214041f)) < 1e-4f && std::abs(toon.shadingToony - (one ? 0.8f : 0.95f)) < 1e-4f);
+        const asset::MaterialData& drawn = m[one].materials[skin];
+        TEST_CHECK((drawn.features & asset::kMaterialToon) && (drawn.features & asset::kMaterialOutline) && drawn.shadeMultiplyTexture == toon.shadeTexture && drawn.shadeColor[1] == toon.shadeColor[1] && drawn.shadingToony == toon.shadingToony);
+        TEST_CHECK(drawn.outlineWidthMode == asset::kOutlineWorld && drawn.outlineWidth == toon.outlineWidth && drawn.outlineSmoothNormals == 1 && drawn.outlineLightingMix == (one ? 1.0f : 0.0f));
+        TEST_CHECK(one ? drawn.shadingShiftTexture == 1 && drawn.outlineWidthMultiplyTexture == 1 && drawn.shadingShiftTextureScale == 0.5f : drawn.shadingShiftTexture == asset::kNoTexture);
+        TEST_CHECK(!(m[one].materials[cloth].features & (asset::kMaterialToon | asset::kMaterialOutline)));
         TEST_CHECK(m[one].materials[skin].metallic == 0.0f && !(m[one].materials[skin].features & asset::kMaterialUnlit)); // MToon is lit
         TEST_CHECK((m[one].materials[cloth].features & asset::kMaterialUnlit) && m[one].materials[cloth].emissive[0] == 0.0f && m[one].materials[cloth].normalTexture == asset::kNoTexture && !m[one].notes[cloth].mtoon.used);
     }
@@ -1337,6 +1398,12 @@ TEST_CASE(asset, material_extras) {
     TEST_CHECK(waterProblems.empty() && w.features == 0 && w.waterDeepColor[2] == 0.3f && w.waterSurface[3] == 0.5f); // values alone leave it off
     asset::applyMaterialExtras(R"({"mealkit_water": 0.2})", w, waterProblems);
     TEST_CHECK(waterProblems.empty() && w.features == render::kMaterialWater && w.waterWave[0] == 0.2f);
+    render::MaterialData t;
+    std::vector<std::string> toonProblems;
+    asset::applyMaterialExtras(R"({"mealkit_shadeColor": [0.5, 0.2, 0.1], "mealkit_shadingShift": -0.25, "mealkit_outlineWidthMode": 1, "mealkit_outlineSmoothNormals": 1})", t, toonProblems);
+    TEST_CHECK(toonProblems.empty() && t.features == 0 && t.shadingShift == -0.25f && t.outlineWidthMode == asset::kOutlineScreen && t.outlineSmoothNormals == 1);
+    asset::applyMaterialExtras(R"({"mealkit_toon": 1, "mealkit_outline": 0.002, "mealkit_receiveShadow": 0})", t, toonProblems);
+    TEST_CHECK(toonProblems.empty() && t.features == (render::kMaterialToon | render::kMaterialOutline) && t.shadingToony == 1.0f && t.receiveShadow == 0.0f && t.shadeColor[1] == 0.2f);
     asset::applyMaterialExtras(nullptr, d, problems); // no extras
     asset::applyMaterialExtras("not json", d, problems);
     TEST_CHECK(problems.size() == 4 && d.features == 0);
