@@ -845,12 +845,12 @@ bool ModelCache::finish(const std::string& path, Prepared& in, Model& out) {
     model.clips = std::move(cooked.clips);
     model.animations = std::move(cooked.animations);
     model.importScale = cooked.scale;
+    model.vrm = std::move(cooked.vrm); // takeAnimations asks which way it looked
     takeAnimations(model);
     model.materials = static_cast<u32>(cooked.materials.size());
     model.morphs = std::move(cooked.morphs);
     model.cloth = std::move(cooked.cloth);
     model.movedVertices = cooked.movedVertices;
-    model.vrm = std::move(cooked.vrm);
     model.springs = std::move(cooked.springs);
 
     // Textures → materials → vertex material indices into the renderer tables
