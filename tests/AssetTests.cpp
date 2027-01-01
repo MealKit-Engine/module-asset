@@ -673,6 +673,152 @@ TEST_CASE(asset, cloth) {
     TEST_CHECK(problems.size() == 1 && model.cloth[0].particles[3].reach == 0.0f && model.cloth[0].particles[40].reach > 0.0f);
 }
 
+// Spring bones: a strand of four joints behind a walking body
+TEST_CASE(asset, spring_bones) {
+    asset::Model model;
+    const auto add = [&](const char* name, i32 parent, Vec3 at, Quat turn = {}) {
+        asset::Skeleton::Joint j;
+        j.name = name, j.parent = parent, j.rest.translation = at, j.rest.rotation = turn;
+        model.skeleton.joints.push_back(j);
+    };
+    add("body", -1, {0, 1, 0}, quatFromAxisAngle({0, 1, 0}, 0.4f));
+    add("hair 1", 0, {0, 0.5f, 0.1f}, quatFromAxisAngle({1, 0, 0}, 0.2f));
+    add("hair 2", 1, {0, -0.1f, 0});
+    add("hair 3", 2, {0, -0.1f, 0});
+    add("clip", 3, {0, -0.1f, 0}); // the last one: 7 cm on
+    add("hand", 0, {0.3f, 0.2f, 0});
+    std::vector<asset::JointPose> pose;
+    std::vector<Mat4> world;
+    asset::restPose(model.skeleton, pose);
+    asset::jointMatrices(model.skeleton, pose, world);
+    for (size_t j = 0; j < world.size(); ++j) { // the inverse of a rotation and a move
+        Mat4& b = model.skeleton.joints[j].inverseBind;
+        b = Mat4::identity();
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 3; ++c) b.m[r][c] = world[j].m[c][r];
+        for (int c = 0; c < 3; ++c) b.m[3][c] = -(world[j].m[3][0] * b.m[0][c] + world[j].m[3][1] * b.m[1][c] + world[j].m[3][2] * b.m[2][c]);
+    }
+    std::vector<std::string> problems;
+    const auto rig = [&](const char* lines) {
+        problems.clear();
+        const asset::ImportOptions options = asset::readImportOptions(lines, "x.import", problems);
+        model.springs = {};
+        asset::addSprings(model.skeleton, options, model.springs, problems);
+        asset::linkSprings(model.skeleton, model.springs);
+    };
+    rig("spring 1 0.3 0 0.02 hair 1\nspring 2 0.5 0 0.02 hair 3\nspring 1 0.3 0 0.02 tail\nspring 1 2 0 0 hair 1\n");
+    TEST_CHECK(problems.size() == 2 && model.springs.joints.size() == 4 && model.deforms() && asset::checkSprings(model.springs, 6));
+    if (model.springs.joints.size() != 4) return;
+    TEST_CHECK(model.springs.joints[1].stiffness == 1.0f && model.springs.joints[2].stiffness == 2.0f && model.springs.joints[3].stiffness == 2.0f);
+    TEST_CHECK(model.springs.driver == std::vector<i32>({-1, 0, 1, 2, 3, -1}) && model.springs.joints[3].above == 2);
+    TEST_CHECK(std::abs(length(model.springs.joints[3].tail - model.springs.joints[3].head) - 0.07f) < 1e-4f);
+
+    std::vector<asset::BoneMatrix> palette;
+    asset::skinPalette(model.skeleton, pose, palette);
+    const auto apart = [](const std::vector<asset::BoneMatrix>& a, const std::vector<asset::BoneMatrix>& b, size_t from = 0, size_t to = 6) {
+        f32 most = a.size() == b.size() ? 0.0f : 1e9f;
+        for (size_t j = from; j < std::min({to, a.size(), b.size()}); ++j)
+            for (int r = 0; r < 3; ++r)
+                for (int c = 0; c < 4; ++c) most = std::max(most, std::abs(a[j].rows[r][c] - b[j].rows[r][c]));
+        return most;
+    };
+    const auto point = [](const asset::BoneMatrix& m, Vec3 p) {
+        return Vec3{m.rows[0][0] * p.x + m.rows[0][1] * p.y + m.rows[0][2] * p.z + m.rows[0][3], m.rows[1][0] * p.x + m.rows[1][1] * p.y + m.rows[1][2] * p.z + m.rows[1][3],
+                    m.rows[2][0] * p.x + m.rows[2][1] * p.y + m.rows[2][2] * p.z + m.rows[2][3]};
+    };
+    const auto tip = [&](const asset::DeformState& s) { return point(s.palette[4], model.springs.joints[3].tail); }; // model space
+    asset::DeformInput in;
+    in.palette = &palette;
+    asset::DeformState state;
+    // Without gravity it stands as animated
+    TEST_CHECK(!asset::deform(model, state, in) && !state.hadPrevious && apart(state.palette, palette) < 1e-4f);
+    // Walking: the same swing at every frame rate, strands as long as they were, the body untouched
+    Vec3 dragged[3];
+    for (int k = 0; k < 3; ++k) {
+        const f32 rate = k == 0 ? 60.0f : k == 1 ? 30.0f : 240.0f;
+        asset::DeformState s;
+        in.seconds = 5.0, in.position = {1000.0f, 0, 0};
+        asset::deform(model, s, in);
+        for (int i = 1; i <= static_cast<int>(rate); ++i) {
+            in.seconds = 5.0 + i / static_cast<f64>(rate);
+            in.position.x = 1000.0f + 2.0f * static_cast<f32>(i) / rate;
+            asset::deform(model, s, in);
+        }
+        dragged[k] = tip(s) - tip(state);
+        TEST_CHECK(s.hadPrevious && s.previousPalette.size() == 6 && apart(s.palette, palette, 0, 1) == 0.0f && apart(s.palette, palette, 5, 6) == 0.0f);
+        for (const asset::SpringJoint& j : model.springs.joints)
+            TEST_CHECK(std::abs(length(point(s.palette[j.joint], j.tail) - point(s.palette[j.joint], j.head)) - length(j.tail - j.head)) < 1e-4f);
+        for (size_t j = 2; j < 5; ++j) // joints stay on the ones above
+            TEST_CHECK(length(point(s.palette[j], model.springs.joints[j - 1].head) - point(s.palette[j - 1], model.springs.joints[j - 1].head)) < 1e-3f);
+        if (k == 0) {
+            // The same time again moves nothing, and turning or moving it then takes the strand along
+            const std::vector<asset::BoneMatrix> before = s.palette;
+            asset::deform(model, s, in);
+            TEST_CHECK(apart(before, s.palette) < 1e-4f);
+            in.position.y += 1.0f, in.rotation = quatFromAxisAngle({0, 1, 0}, 2.0f);
+            asset::deform(model, s, in);
+            TEST_CHECK(apart(before, s.palette) < 1e-3f);
+            // Standing still it comes back. A respawn starts settled
+            for (int i = 0; i < 300; ++i) in.seconds += 1.0 / 60.0, asset::deform(model, s, in);
+            TEST_CHECK(apart(s.palette, palette) < 2e-3f);
+            in.position.x += 50.0f, in.seconds += 1.0 / 60.0;
+            asset::deform(model, s, in);
+            TEST_CHECK(apart(s.palette, palette) < 1e-3f);
+            in.rotation = {};
+        }
+    }
+    TEST_CHECK(dragged[0].x < -0.03f && length(dragged[1] - dragged[0]) < 0.25f * length(dragged[0]) && length(dragged[2] - dragged[0]) < 0.25f * length(dragged[0]));
+    // Gravity pulls a raised strand down; twice the size swings the same
+    rig("spring 0.1 0.4 2 0 hair 1\n");
+    in.position = {}, in.seconds = 0.0;
+    std::vector<asset::JointPose> raised = pose;
+    raised[1].rotation = quatFromAxisAngle({1, 0, 0}, 2.5f);
+    asset::skinPalette(model.skeleton, raised, palette);
+    asset::DeformState small, large;
+    for (int i = 0; i < 120; ++i) {
+        in.seconds += 1.0 / 60.0;
+        in.scale = {1, 1, 1};
+        asset::deform(model, small, in);
+        in.scale = {2, 2, 2};
+        asset::deform(model, large, in);
+    }
+    in.scale = {1, 1, 1};
+    const f32 top = point(palette[1], model.springs.joints[0].head).y;
+    TEST_CHECK(point(palette[4], model.springs.joints[3].tail).y > top + 0.2f && tip(small).y < top - 0.3f && apart(small.palette, large.palette) < 1e-4f);
+    // Nothing goes through the collider, a ball under the raised strand; it holds on to a joint that moves
+    rig("spring 0.1 0.4 2 0.02 hair 1\nspringcollider 0 0.3 0.25 0 0.3 0.25 0.15 body\nspringcollider -0.5 0.25 0.3 0.5 0.25 0.3 0.1 body\n");
+    TEST_CHECK(problems.empty() && model.springs.colliders.size() == 2);
+    asset::DeformState held;
+    for (int i = 0; i < 240; ++i) {
+        in.seconds += 1.0 / 60.0;
+        in.position.z = 0.1f * std::sin(static_cast<f32>(i) * 0.2f);
+        asset::deform(model, held, in);
+        for (const asset::SpringJoint& j : model.springs.joints) {
+            const Vec3 p = point(held.palette[j.joint], j.tail);
+            for (const asset::SpringCollider& c : model.springs.colliders) {
+                const Vec3 a = point(palette[c.joint], c.a), along = point(palette[c.joint], c.b) - a;
+                const f32 t = lengthSq(along) > 0.0f ? std::clamp(dot(p - a, along) / lengthSq(along), 0.0f, 1.0f) : 0.0f;
+                TEST_CHECK(length(p - a - along * t) > c.radius + j.radius - 0.02f); // pushing out of one may press into the other a little
+            }
+        }
+    }
+    // A center: what moves it swings nothing
+    rig("spring 1 0.3 0 0.02 hair 1\n");
+    model.springs.chains[0].center = 0;
+    asset::skinPalette(model.skeleton, pose, palette);
+    asset::DeformState centered;
+    in.position = {}, in.seconds = 0.0;
+    for (int i = 0; i < 60; ++i) {
+        in.seconds += 1.0 / 60.0, in.position.x += 0.1f;
+        asset::deform(model, centered, in);
+    }
+    TEST_CHECK(apart(centered.palette, palette) < 2e-3f);
+    // A palette of another model is drawn as it is
+    palette.pop_back();
+    asset::deform(model, centered, in);
+    TEST_CHECK(centered.palette.empty());
+}
+
 #if MEALKIT_ASSET_IMPORT
 // A glTF file written by a test: nodes, skins, meshes of one triangle per joint, and clips
 struct GltfFile {
@@ -1107,6 +1253,73 @@ GltfFile avatar(bool one) {
 "materialProperties":[{"name":"skin","shader":"VRM/MToon","floatProperties":{"_ShadeShift":0,"_ShadeToony":0.9,"_OutlineWidthMode":1,"_OutlineWidth":0.2},"vectorProperties":{"_ShadeColor":[1,0.5,0,1],"_MainTex":[0,0,1,1]},"textureProperties":{"_MainTex":0,"_ShadeTexture":1,"_SphereAdd":0}},
 {"name":"cloth","shader":"VRM/UnlitTexture","vectorProperties":{"_MainTex":[0.25,0.5,2,3]}}]}})";
     return f;
+}
+
+// VRM 0.x and 1.0: the same hair in both files swings by the same numbers
+TEST_CASE(asset, vrm_springs) {
+    const std::string dir = executableDirectory() + "/test_vrm_springs";
+    TEST_CHECK(createDirectories(dir));
+    asset::CookedModel m[2];
+    std::string error;
+    for (const bool one : {false, true}) {
+        const auto at = [&](f32 x, f32 y, f32 z) { return one ? Vec3{-x, y, -z} : Vec3{x, y, z}; };
+        GltfFile f;
+        f.nodes.push_back({"hips", -1, at(0, 1, 0), {1, 1, 1}, {}, -1, -1});
+        f.nodes.push_back({"head", 0, at(0, 0.5f, 0), {1, 1, 1}, one ? Quat{-0.14943813f, 0, 0, 0.98877108f} : Quat{0.14943813f, 0, 0, 0.98877108f}, -1, -1});
+        f.nodes.push_back({"hair a", 1, at(0.02f, 0.1f, 0.1f), {1, 1, 1}, {}, -1, -1});
+        f.nodes.push_back({"hair b", 2, at(0, -0.1f, 0.05f), {1, 1, 1}, {}, -1, -1});
+        f.nodes.push_back({"hair tip", 3, at(0, -0.1f, 0), {1, 1, 1}, {}, -1, -1}); // on no skin
+        GltfFile::Skin skin;
+        skin.joints = {0, 1, 2, 3};
+        std::vector<Vec3> places;
+        for (u32 j : skin.joints) {
+            const Mat4 w = f.world(j);
+            skin.inverseBind.push_back(inverseOfMove(w));
+            places.push_back({w.m[3][0], w.m[3][1], w.m[3][2]});
+        }
+        f.addMesh({0, 1, 2, 3}, &skin, places);
+        f.skins.push_back(std::move(skin));
+        f.nodes.push_back({"body", -1, {}, {1, 1, 1}, {}, 0, 0});
+        f.more = one ? R"(,"extensions":{"VRMC_vrm":{"specVersion":"1.0","humanoid":{"humanBones":{"hips":{"node":0},"head":{"node":1}}}},
+"VRMC_springBone":{"specVersion":"1.0","colliders":[{"node":1,"shape":{"sphere":{"offset":[-0.01,0.05,0.02],"radius":0.08}}},{"node":77,"shape":{"sphere":{"offset":[0,0,0],"radius":1}}},
+{"node":0,"shape":{"capsule":{"offset":[0,0,0],"tail":[0,0.2,0],"radius":0.1}}}],"colliderGroups":[{"colliders":[0,1]},{"colliders":[2,9]}],
+"springs":[{"center":0,"colliderGroups":[0,5],"joints":[{"node":2,"stiffness":1.5,"dragForce":0.6,"gravityPower":0.5,"gravityDir":[-0.6,-0.8,0.25],"hitRadius":0.03},{"node":3,"stiffness":1.5,"dragForce":0.6,
+"gravityPower":0.5,"gravityDir":[-0.6,-0.8,0.25],"hitRadius":0.03},{"node":4}]},{"joints":[{"node":4},{"node":2},{"node":99}]}]}})"
+                     : R"(,"extensions":{"VRM":{"specVersion":"0.0","humanoid":{"humanBones":[{"bone":"hips","node":0},{"bone":"head","node":1}]},
+"secondaryAnimation":{"colliderGroups":[{"node":1,"colliders":[{"offset":{"x":0.01,"y":0.05,"z":0.02},"radius":0.08}]},{"node":-1,"colliders":[{"offset":{"x":0,"y":0,"z":0},"radius":1}]}],
+"boneGroups":[{"comment":"hair","stiffiness":1.5,"gravityPower":0.5,"gravityDir":{"x":0.6,"y":-0.8,"z":0.25},"dragForce":0.6,"center":0,"hitRadius":0.03,"bones":[2,3,88],"colliderGroups":[0,1,9]},
+{"stiffiness":9,"center":-1,"bones":[3],"colliderGroups":[]}]}}})";
+        const std::string file = dir + (one ? "/one.vrm" : "/zero.vrm");
+        removeFile(file + asset::kImportSuffix);
+        asset::CookedModel cooked;
+        TEST_CHECK(f.write(file) && asset::importModel(file, cooked, nullptr, error) && asset::readCookedModel(asset::writeCookedModel(cooked), m[one], error));
+        const asset::SpringBones& s = m[one].springs;
+        TEST_CHECK(s.joints.size() == 2 && s.colliders.size() == (one ? 2u : 1u) && asset::checkSprings(s, 4) && s.driver == std::vector<i32>({-1, -1, 0, 1}));
+        if (s.joints.size() != 2) return;
+        TEST_CHECK(s.chains[s.joints[0].chain].center == 0 && s.chains[s.joints[1].chain].colliders == std::vector<u32>({0}));
+    }
+    const auto near = [](Vec3 a, Vec3 b) { return length(a - b) < 1e-4f; };
+    for (size_t i = 0; i < 2; ++i) {
+        const asset::SpringJoint &a = m[0].springs.joints[i], &b = m[1].springs.joints[i];
+        TEST_CHECK(a.joint == b.joint && a.stiffness == 1.5f && b.stiffness == 1.5f && a.drag == b.drag && a.radius == b.radius);
+        TEST_CHECK(near(a.head, b.head) && near(a.tail, b.tail) && near(a.gravity, b.gravity) && near(a.gravity, Vec3{0.3f, -0.4f, 0.125f}));
+    }
+    const asset::SpringCollider &a = m[0].springs.colliders[0], &b = m[1].springs.colliders[0];
+    TEST_CHECK(a.joint == 1 && b.joint == 1 && near(a.a, b.a) && near(a.b, b.b) && std::abs(a.radius - 0.08f) < 1e-5f);
+    TEST_CHECK(near(m[0].springs.joints[1].head, Vec3{0.02f, 0, 0} + Vec3{0, m[0].springs.joints[1].head.y, m[0].springs.joints[1].head.z}));
+    // The sidecar: a size of its own, springs over the file's, or none of them. The hash for connections stays: nothing of it is simulated
+    asset::CookedModel other;
+    const std::string file = dir + "/one.vrm", sidecar = file + asset::kImportSuffix;
+    TEST_CHECK(writeTextFile(sidecar, "@format import 1\nscale 2\n") && asset::importModel(file, other, nullptr, error) && other.springs.joints.size() == 2);
+    TEST_CHECK(other.springs.joints[0].stiffness == 3.0f && near(other.springs.joints[1].tail, m[1].springs.joints[1].tail * 2.0f) && std::abs(other.springs.colliders[0].radius - 0.16f) < 1e-5f);
+    TEST_CHECK(writeTextFile(sidecar, "@format import 1\nspring 0.7 0.2 0.1 0.01 hair b\nspringcollider 0 0 0 0 0.1 0 0.05 hips\n") && asset::importModel(file, other, nullptr, error));
+    TEST_CHECK(other.fileHash == m[1].fileHash && other.springs.joints.size() == 2 && other.springs.joints[0].stiffness == 1.5f && other.springs.joints[1].stiffness == 0.7f &&
+               other.springs.chains[other.springs.joints[1].chain].colliders.size() == 3);
+    TEST_CHECK(writeTextFile(sidecar, "@format import 1\nsprings off\n") && asset::importModel(file, other, nullptr, error) && !other.springs.valid() && other.springs.colliders.empty());
+    removeFile(sidecar);
+    asset::CookedModel wrong = m[0];
+    wrong.springs.joints[0].joint = 50;
+    TEST_CHECK(!asset::readCookedModel(asset::writeCookedModel(wrong), other, error) && asset::readCookedModel(asset::writeCookedModel(m[0]), other, error));
 }
 
 // VRM 0.x and 1.0: the same avatar in both loads the same, looking the way every model here does

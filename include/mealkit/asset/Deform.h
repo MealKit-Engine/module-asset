@@ -2,13 +2,14 @@
 
 #include "mealkit/asset/Cloth.h"
 #include "mealkit/asset/MeshData.h"
+#include "mealkit/asset/SpringBone.h"
 
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
 
-// Vertices that move on their own on top of the skeleton: morph targets (Blender shape keys: faces, lip sync) and cloth (asset/Cloth.h).
+// What moves on its own on top of the animation: morph targets (Blender shape keys: faces, lip sync), cloth (asset/Cloth.h) and spring bones (asset/SpringBone.h).
 // View only, blended on the CPU, the renderer adds the result before the skin (docs/DECISIONS.md 2026-12-29).
 //   std::vector<f32> weights;
 //   asset::restMorphs(model.morphs, weights);                 // or animMorphs / sampleMorphs: what the clips say
@@ -57,10 +58,12 @@ bool setMouth(const std::vector<MorphTarget>& targets, std::vector<f32>& weights
     return setMouth(targets, weights, MouthShape{m.open, m.a, m.i, m.u, m.e, m.o});
 }
 
-// One drawn model's moving vertices, kept between frames
+// One drawn model's moving vertices and spring bones, kept between frames
 struct DeformState {
     std::vector<VertexOffset> offsets, previous; // the model's first movedVertices; previous: one frame before (motion blur, TAA)
     std::vector<ClothState> cloth;
+    SpringState springs;
+    std::vector<BoneMatrix> palette, previousPalette; // with spring bones, to draw with instead of the caller's (empty: the model has none)
     f64 seconds = -1.0; // of the last update
     bool active = false, hadPrevious = false;
 };
@@ -75,7 +78,7 @@ struct DeformInput {
     Vec3 wind;         // m/s
     f32 floor = -1e30f;
 };
-// Updates state.offsets. False if nothing is moved (no cloth, every weight 0): draw without offsets
+// Updates state.offsets and state.palette. False if nothing is moved (no cloth, every weight 0): draw without offsets, still with state.palette if there is one
 bool deform(const Model& model, DeformState& state, const DeformInput& in);
 
 // The states of everything drawn, by a key of the caller's (an entity id). One per scene view, begin() once per frame: states not used for a second go

@@ -98,10 +98,6 @@ bool setMouth(const std::vector<MorphTarget>& targets, std::vector<f32>& weights
 
 bool deform(const Model& model, DeformState& state, const DeformInput& in) {
     const u32 count = model.movedVertices;
-    if (count == 0) {
-        state.active = false;
-        return false;
-    }
     if (state.offsets.size() != count || state.cloth.size() != model.cloth.size()) { // first time, or the model file changed
         state = {};
         state.offsets.assign(count, VertexOffset{});
@@ -118,6 +114,19 @@ bool deform(const Model& model, DeformState& state, const DeformInput& in) {
         state.previous.resize(count);
     }
     state.seconds = in.seconds;
+
+    if (!model.springs.valid()) {
+        state.palette.clear();
+    } else {
+        if (fresh) state.springs = {};
+        if (fresh || dt > 0.0f) std::swap(state.previousPalette, state.palette);
+        if (!updateSprings(model.springs, state.springs, {in.palette, in.position, in.rotation, in.scale, dt}, state.palette)) state.palette.clear();
+    }
+    const std::vector<BoneMatrix>* palette = state.palette.empty() ? in.palette : &state.palette;
+    if (count == 0) {
+        state.active = false;
+        return false;
+    }
 
     const std::vector<f32>* weights = in.weights;
     std::vector<f32> ruled;
@@ -140,8 +149,8 @@ bool deform(const Model& model, DeformState& state, const DeformInput& in) {
         }
     }
     ClothInput cloth;
-    cloth.palette = in.palette && !in.palette->empty() ? in.palette->data() : nullptr;
-    cloth.bones = in.palette ? static_cast<u32>(in.palette->size()) : 0u;
+    cloth.palette = palette && !palette->empty() ? palette->data() : nullptr;
+    cloth.bones = palette ? static_cast<u32>(palette->size()) : 0u;
     cloth.position = in.position;
     cloth.rotation = in.rotation;
     cloth.scale = in.scale;

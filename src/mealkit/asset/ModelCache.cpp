@@ -834,6 +834,7 @@ bool ModelCache::finish(const std::string& path, Prepared& in, Model& out) {
     model.cloth = std::move(cooked.cloth);
     model.movedVertices = cooked.movedVertices;
     model.vrm = std::move(cooked.vrm);
+    model.springs = std::move(cooked.springs);
 
     // Textures → materials → vertex material indices into the renderer tables
     std::vector<u32> textureIds(cooked.textures.size(), kNoTexture);
@@ -903,7 +904,9 @@ bool ModelCache::finish(const std::string& path, Prepared& in, Model& out) {
     if (model.vrm.valid())
         MEALKIT_INFO("Model %s: VRM %s, %zu human bones, %zu expressions", path.c_str(), model.vrm.version == 1 ? "0.x" : "1.0", model.vrm.bones.size(), model.vrm.expressions.size());
     if (!model.pieces.empty()) MEALKIT_INFO("Model %s: breaks into %zu pieces", path.c_str(), model.pieces.size());
-    if (model.deforms())
+    if (model.springs.valid())
+        MEALKIT_INFO("Model %s: %zu spring bones, %zu collider(s)", path.c_str(), model.springs.joints.size(), model.springs.colliders.size());
+    if (model.movedVertices)
         MEALKIT_INFO("Model %s: %zu morph target(s), %zu cloth(s), %u moving vertices", path.c_str(), model.morphs.size(), model.cloth.size(), model.movedVertices);
     out = std::move(model);
     return true;

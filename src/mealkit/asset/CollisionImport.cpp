@@ -35,7 +35,10 @@ CollisionPrimitive fitted(CollisionKind kind, Vec3 lo, Vec3 hi) {
     return p;
 }
 
-bool optionKey(std::string_view key) { return key == "scale" || key == "lods" || key == "texturesize" || key == "attach" || key == "animations"; }
+bool optionKey(std::string_view key) {
+    return key == "scale" || key == "lods" || key == "texturesize" || key == "attach" || key == "animations" ||
+           key == "spring" || key == "springcollider" || key == "springs";
+}
 
 } // namespace
 
@@ -71,6 +74,29 @@ ImportOptions readImportOptions(std::string_view source, const std::string& path
             else reader.error(line, "animations <glTF file under assets>, at most " + std::to_string(kMaxAnimationFiles) + " of them");
             continue;
         }
+        if (key == "spring" || key == "springcollider") {
+            const bool spring = key == "spring";
+            const size_t count = spring ? 4 : 7;
+            f32 n[7] = {};
+            bool good = words.size() >= count + 2 && (spring ? out.springs.size() : out.springColliders.size()) < kMaxImportSprings;
+            for (size_t i = 0; good && i < count; ++i) good = text::parseNumber(words[i + 1], n[i]) && std::fabs(n[i]) <= 1000.0f;
+            if (good) good = spring ? n[0] >= 0.0f && n[1] >= 0.0f && n[1] <= 1.0f && n[3] >= 0.0f : n[6] > 0.0f;
+            if (!good) {
+                reader.error(line, (spring ? "spring <stiffness> <drag 0 to 1> <gravity> <radius> <joint>, at most " : "springcollider <x y z> <x y z> <radius above 0> <joint>, at most ") +
+                                       std::to_string(kMaxImportSprings) + " of them");
+                continue;
+            }
+            std::string joint(words[count + 1]);
+            for (size_t i = count + 2; i < words.size(); ++i) joint += " " + std::string(words[i]);
+            if (spring) out.springs.push_back({std::move(joint), n[0], n[1], n[2], n[3]});
+            else out.springColliders.push_back({std::move(joint), {n[0], n[1], n[2]}, {n[3], n[4], n[5]}, n[6]});
+            continue;
+        }
+        if (key == "springs") {
+            if (words.size() == 2 && (words[1] == "on" || words[1] == "off")) out.fileSprings = words[1] == "on";
+            else reader.error(line, "springs on or springs off");
+            continue;
+        }
         f32 v = 0.0f;
         const bool number = words.size() == 2 && text::parseNumber(words[1], v);
         if (key == "scale") {
@@ -88,7 +114,8 @@ ImportOptions readImportOptions(std::string_view source, const std::string& path
     // The file format's own errors are reported once, by readModelCollision
     for (const std::string& e : reader.errors())
         if (e.find("scale <") != std::string::npos || e.find("texturesize <") != std::string::npos || e.find("lods on") != std::string::npos ||
-            e.find("attach <") != std::string::npos || e.find("animations <") != std::string::npos)
+            e.find("attach <") != std::string::npos || e.find("animations <") != std::string::npos ||
+            e.find("spring <") != std::string::npos || e.find("springcollider <") != std::string::npos || e.find("springs on") != std::string::npos)
             problems.push_back(e);
     return out;
 }
