@@ -24,6 +24,12 @@
 //                                   name is the rest of the line (asset/Animation.h attachPlace)
 //   animations <file>               a glTF file (path under assets, the rest of the line) whose clips this model plays too: its joints have the same
 //                                   names (asset/Animation.h shareClips). One line per file; the model's own clips and earlier files win a shared name
+//   spring <stiffness> <drag> <gravity> <radius> <joint>
+//                                   the joint (the rest of the line) and all below it swing: hair, tails, skirts (asset/SpringBone.h). Stiffness and
+//                                   gravity in m/s (about 0.5 loose .. 4 stiff, 0 .. 1), drag 0..1, radius in meters. A later line wins a shared joint
+//   springcollider <x y z> <x y z> <radius> <joint>
+//                                   keeps what swings out of a capsule between two points (the same twice: a sphere), in meters in the joint's own frame
+//   springs off                     leaves out the spring bones of a VRM file
 // A texture file a glTF refers to can have its own "<picture>.import" with a texturesize line.
 namespace mealkit::asset {
 
@@ -58,6 +64,18 @@ struct AttachPoint {
 inline constexpr u32 kMaxAttachPoints = 64; // per model, the rest is ignored with a warning
 inline constexpr u32 kMaxAnimationFiles = 64; // the same
 
+// The sidecar's spring bones (asset/SpringBone.h)
+struct ImportSpring {
+    std::string joint;
+    f32 stiffness = 1.0f, drag = 0.4f, gravity = 0.0f, radius = 0.02f;
+};
+struct ImportSpringCollider {
+    std::string joint;
+    Vec3 a, b;
+    f32 radius = 0.0f;
+};
+inline constexpr u32 kMaxImportSprings = 256; // of each, the same
+
 // The import lines of a sidecar (readModelCollision reads the others)
 struct ImportOptions {
     f32 scale = 1.0f;
@@ -65,6 +83,9 @@ struct ImportOptions {
     u32 textureSize = 0; // 0: as in the file
     std::vector<AttachPoint> attach;
     std::vector<std::string> animations;
+    std::vector<ImportSpring> springs;
+    std::vector<ImportSpringCollider> springColliders;
+    bool fileSprings = true; // those of a VRM file
     bool isDefault() const { return scale == 1.0f && lods && textureSize == 0; }
 };
 ImportOptions readImportOptions(std::string_view text, const std::string& path, std::vector<std::string>& problems);
