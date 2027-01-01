@@ -40,6 +40,7 @@
 //   faceShadowTexture textures/face_shadow.png
 //   faceShadowCenter 0.5            where the middle of the face is across that picture
 // A line that is left out keeps the base material's value. An object's `material` field takes the file's path ("materials/red.material").
+// A "material" line in a model's .import file (asset/CollisionImport.h) gives it to one material of that model instead of all.
 // Drawing only: not in the content hash (ModelCache::withMaterial)
 #pragma once
 

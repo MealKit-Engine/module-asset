@@ -1,6 +1,6 @@
 #include "mealkit/asset/CollisionImport.h"
 
-#include "mealkit/asset/MeshData.h"
+#include "mealkit/asset/MaterialInstance.h"
 #include "mealkit/asset/Retarget.h"
 
 #include "mealkit/core/DetMath.h"
@@ -38,7 +38,7 @@ CollisionPrimitive fitted(CollisionKind kind, Vec3 lo, Vec3 hi) {
 
 bool optionKey(std::string_view key) {
     return key == "scale" || key == "lods" || key == "texturesize" || key == "attach" || key == "animations" ||
-           key == "bone" || key == "spring" || key == "springcollider" || key == "springs" || key == "effect" || key == "trail";
+           key == "bone" || key == "spring" || key == "springcollider" || key == "springs" || key == "effect" || key == "trail" || key == "material";
 }
 
 // #RRGGBB or #RRGGBBAA
@@ -123,6 +123,12 @@ ImportOptions readImportOptions(std::string_view source, const std::string& path
             else reader.error(line, "bone <human bone: hips, spine, leftUpperArm ...> <joint, or none>");
             continue;
         }
+        if (key == "material") {
+            if (words.size() > 2 && words[1].ends_with(kMaterialInstanceSuffix) && isAssetRelativePath(std::string(words[1])) && out.materials.size() < kMaxImportMaterials) // the name as it is
+                out.materials.push_back({std::string(words[2].data(), static_cast<size_t>(words.back().data() + words.back().size() - words[2].data())), std::string(words[1])});
+            else reader.error(line, "material <file.material under assets> <name of a material of the model>, at most " + std::to_string(kMaxImportMaterials) + " of them");
+            continue;
+        }
         if (key == "spring" || key == "springcollider") {
             const bool spring = key == "spring";
             const size_t count = spring ? 4 : 7;
@@ -172,7 +178,7 @@ ImportOptions readImportOptions(std::string_view source, const std::string& path
         if (e.find("scale <") != std::string::npos || e.find("texturesize <") != std::string::npos || e.find("lods on") != std::string::npos ||
             e.find("attach <") != std::string::npos || e.find("animations <") != std::string::npos || e.find("bone <") != std::string::npos ||
             e.find("spring <") != std::string::npos || e.find("springcollider <") != std::string::npos || e.find("springs on") != std::string::npos ||
-            e.find("effect <") != std::string::npos || e.find("trail <") != std::string::npos)
+            e.find("effect <") != std::string::npos || e.find("trail <") != std::string::npos || e.find("material <") != std::string::npos)
             problems.push_back(e);
     return out;
 }

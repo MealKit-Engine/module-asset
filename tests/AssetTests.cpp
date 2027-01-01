@@ -341,6 +341,83 @@ TEST_CASE(asset, material_instance_toon) {
     TEST_CHECK(models.reloadChanged().empty());
 }
 
+// "material" lines of a model's .import file: one of its materials on a .material file, the others its own
+TEST_CASE(asset, material_for_one) {
+    std::vector<std::string> problems;
+    const auto lines = asset::readImportOptions("@format import 1\nmaterial materials/face.material N00_Face  00 (x)\nmaterial face.glb a\nmaterial ../face.material a\nmaterial materials/a.material\n", "x", problems).materials;
+    TEST_CHECK(lines.size() == 1 && lines[0].file == "materials/face.material" && lines[0].name == "N00_Face  00 (x)" && problems.size() == 3);
+
+    const std::string dir = executableDirectory() + "/test_material_one", assets = dir + "/assets/";
+    const f32 corners[9] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    TEST_CHECK(createDirectories(assets + "models") && createDirectories(assets + "materials") && writeTextFile(assets + "models/tri.bin", std::string(reinterpret_cast<const char*>(corners), sizeof(corners))));
+    const auto gltf = [&](const std::string& name, const std::string& first) {
+        return writeTextFile(assets + "models/" + name, R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"buffers":[{"uri":"tri.bin","byteLength":36}],
+"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+"materials":[)" + first + R"(,{"name":"hair"}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0},{"attributes":{"POSITION":0},"material":1}]}]})");
+    };
+    const std::string face = assets + "materials/face.material", other = assets + "materials/other.material";
+    const auto wait = [] { std::this_thread::sleep_for(std::chrono::milliseconds(20)); };
+    TEST_CHECK(gltf("one.gltf", R"({"name":"face","extras":{"mealkit_toon":0.25}})") && gltf("two.gltf", R"({"name":"face"})"));
+    // Each of the two models is the base of the other's file
+    TEST_CHECK(writeTextFile(assets + "models/one.gltf.import", "@format import 1\nmaterial materials/face.material face\nmaterial materials/gone.material hair\nmaterial materials/other.material nobody\n"));
+    TEST_CHECK(writeTextFile(assets + "models/two.gltf.import", "@format import 1\nmaterial materials/face.material face\nmaterial materials/other.material hair\n"));
+    TEST_CHECK(writeTextFile(face, "@format material 1\nbase models/one.gltf#face\nfaceShadowTexture textures/face.png\n") && writeTextFile(other, "@format material 1\nbase models/two.gltf#hair\nroughness 0.25\n"));
+    removeFile(assets + "materials/gone.material");
+    const std::string project = projectRoot();
+    setProjectRoot(dir);
+    {
+        asset::ModelCache headless;
+        const asset::Model* m = headless.get("models/one.gltf");
+        TEST_CHECK(m && m->materialInfo[0].instance == "materials/face.material" && m->materialInfo[1].gpuIndex == 0);
+        RecordingGpu gpu;
+        asset::ModelCache models;
+        models.setGpu(&gpu);
+        const asset::Model* two = models.get("models/two.gltf"); // loads one.gltf on the way
+        const asset::Model* one = models.get("models/one.gltf");
+        TEST_CHECK(one && two);
+        if (!one || !two) return setProjectRoot(project);
+        const u32 drawn = one->materialInfo[0].gpuIndex, hair = one->materialInfo[1].gpuIndex;
+        TEST_CHECK(gpu.meshes[one->lods[0]] == (std::set<u16>{static_cast<u16>(drawn), static_cast<u16>(hair)}));
+        TEST_CHECK(gpu.data[drawn].faceShadowTexture != asset::kNoTexture && gpu.data[drawn].shadingToony == 0.25f && gpu.data[hair].faceShadowTexture == asset::kNoTexture && one->materialInfo[0].data.faceShadowTexture == asset::kNoTexture);
+        TEST_CHECK(two->materialInfo[0].gpuIndex == drawn && gpu.data[two->materialInfo[1].gpuIndex].roughness == 0.25f);
+        // All of it on one material: what the object says wins
+        const asset::Model* all = models.withMaterial("models/one.gltf", "materials/other.material");
+        TEST_CHECK(all && gpu.meshes[all->lods[0]] == std::set<u16>{static_cast<u16>(two->materialInfo[1].gpuIndex)});
+        TEST_CHECK(models.reloadChanged().empty());
+
+        // A changed file reaches both in place; smoothed outlines need their meshes again, a file that appears too
+        const asset::MeshId before = one->lods[0];
+        wait();
+        TEST_CHECK(writeTextFile(face, "@format material 1\nbase models/one.gltf#face\nroughness 0.5\n") && models.reloadChanged() == std::vector<std::string>{"materials/face.material"});
+        TEST_CHECK(one->lods[0] == before && gpu.data[drawn].roughness == 0.5f && gpu.data[drawn].faceShadowTexture == asset::kNoTexture);
+        wait();
+        TEST_CHECK(writeTextFile(face, "@format material 1\nbase models/one.gltf#face\noutlineWidthMode screenCoordinates\noutlineSmoothNormals 1\n") && models.reloadChanged().size() == 3);
+        TEST_CHECK(one->lods[0] != before && one->materialInfo[0].gpuIndex == drawn && models.reloadChanged().empty());
+        TEST_CHECK(writeTextFile(assets + "materials/gone.material", "@format material 1\nbase models/one.gltf#hair\nmetallic 1\n") && models.reloadChanged().size() == 2);
+        TEST_CHECK(gpu.data[one->materialInfo[1].gpuIndex].metallic == 1.0f && gpu.meshes[one->lods[0]].count(static_cast<u16>(one->materialInfo[1].gpuIndex)) == 1);
+        // The model itself changes: the file starts from its new values, on the same renderer material
+        wait();
+        TEST_CHECK(gltf("one.gltf", R"({"name":"face","extras":{"mealkit_toon":0.75}})"));
+        models.reloadChanged();
+        TEST_CHECK(one->materialInfo[0].gpuIndex == drawn && gpu.data[drawn].shadingToony == 0.75f && gpu.meshes[one->lods[0]].count(static_cast<u16>(drawn)) == 1);
+        // Without the lines: its own again
+        wait();
+        removeFile(assets + "models/one.gltf.import");
+        models.reloadChanged();
+        TEST_CHECK(one->materialInfo[0].instance.empty() && one->materialInfo[0].gpuIndex != drawn);
+    }
+    setProjectRoot(project);
+    // Cooked, with and without attach points before them; without lines the bytes are as they were
+    asset::CookedModel cooked, back;
+    std::string error;
+    TEST_CHECK(asset::importModel(assets + "models/two.gltf", cooked, nullptr, error) && cooked.instances.size() == 2);
+    TEST_CHECK(asset::readCookedModel(asset::writeCookedModel(cooked), back, error) && back.instances.size() == 2 && back.instances[1].name == "hair" && back.instances[1].file == "materials/other.material" && back.attachPoints.empty());
+    cooked.attachPoints.push_back({"hand", "-", {}, {}});
+    TEST_CHECK(asset::readCookedModel(asset::writeCookedModel(cooked), back, error) && back.instances.size() == 2 && back.attachPoints.size() == 1 && back.effects.empty());
+    const std::string with = asset::writeCookedModel(cooked);
+    TEST_CHECK(!asset::readCookedModel(std::string_view(with).substr(0, with.size() - 3), back, error));
+}
+
 TEST_CASE(asset, material_instance_text) {
     asset::MaterialInstance m;
     std::string error;

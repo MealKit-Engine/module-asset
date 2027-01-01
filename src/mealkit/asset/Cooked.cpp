@@ -207,7 +207,8 @@ std::string writeCookedModel(const CookedModel& m) {
     w.array(m.springs.driver);
     w.pod(m.collision.kind);
     w.array(m.collision.primitives);
-    if (!m.attachPoints.empty()) { // at the end and only when there are any: files without are as before
+    const bool instances = !m.instances.empty();
+    if (!m.attachPoints.empty() || instances) { // at the end and only when there are any: files without are as before
         w.pod(static_cast<u32>(m.attachPoints.size()));
         for (const AttachPoint& p : m.attachPoints) {
             w.text(p.name);
@@ -215,7 +216,7 @@ std::string writeCookedModel(const CookedModel& m) {
             w.pod(p.position);
             w.pod(p.rotation);
         }
-        if (!m.effects.empty()) { // the same
+        if (!m.effects.empty() || instances) { // the same
             w.pod(static_cast<u32>(m.effects.size()));
             for (const ImportEffect& e : m.effects) {
                 for (const std::string* s : {&e.effect, &e.point, &e.tip, &e.on, &e.off, &e.picture}) w.text(*s);
@@ -225,6 +226,10 @@ std::string writeCookedModel(const CookedModel& m) {
                 w.pod(static_cast<u8>(e.stay));
                 w.pod(static_cast<u8>(e.add));
             }
+        }
+        if (instances) { // the same
+            w.pod(static_cast<u32>(m.instances.size()));
+            for (const ImportMaterial& i : m.instances) w.text(i.name), w.text(i.file);
         }
     }
     return std::move(w.out);
@@ -420,6 +425,13 @@ bool readCookedModel(std::string_view bytes, CookedModel& m, std::string& error)
             e.stay = flags[0] != 0, e.add = flags[1] != 0;
             if (!(e.seconds > 0.0f && e.seconds <= 10.0f)) r.ok = false;
             m.effects.push_back(std::move(e));
+        }
+        if (r.ok && r.at < bytes.size()) r.pod(count);
+        else count = 0;
+        for (u32 i = 0; i < count && r.ok; ++i) {
+            ImportMaterial& line = m.instances.emplace_back();
+            r.text(line.name);
+            r.text(line.file);
         }
     }
     if (!r.ok || r.at != bytes.size() || (m.lods.empty() && m.clips.empty())) return error = "damaged cooked model", false;

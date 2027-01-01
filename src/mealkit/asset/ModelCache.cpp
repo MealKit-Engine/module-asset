@@ -705,7 +705,8 @@ bool ModelCache::readInstance(const std::string& path, Instance& out) {
         if (const auto& own = instance.*p.path; own && !own->empty()) out.pictures.emplace_back(*own, pictureTime(*own));
     std::string name;
     const std::string from = materialFile(instance.base, name);
-    const Model* source = from.empty() ? nullptr : get(from);
+    const auto loading = std::find_if(m_loading.begin(), m_loading.end(), [&](const Model* m) { return m->path == from; });
+    const Model* source = from.empty() ? nullptr : loading != m_loading.end() ? *loading : get(from);
     if (source)
         for (const MaterialInfo& m : source->materialInfo)
             if (m.name == name) {
@@ -734,6 +735,28 @@ bool ModelCache::readInstance(const std::string& path, Instance& out) {
     return false;
 }
 
+// Before the meshes are made: their vertices go on gpuIndex. The model's own values stay in materialInfo, .material files start from them
+void ModelCache::takeMaterials(Model& model, const std::vector<ImportMaterial>& lines) {
+    m_loading.push_back(&model);
+    for (const ImportMaterial& line : lines) {
+        const auto info = std::find_if(model.materialInfo.begin(), model.materialInfo.end(), [&](const MaterialInfo& m) { return m.name == line.name; });
+        if (info == model.materialInfo.end()) {
+            MEALKIT_WARN("Model %s: it has no material named '%s' (for %s, <model>.import)", model.path.c_str(), line.name.c_str(), line.file.c_str());
+            continue;
+        }
+        info->instance = line.file;
+        if (!m_gpu) continue;
+        const auto [it, added] = m_instances.try_emplace(line.file);
+        Instance& instance = it->second; // loading another model may add more: the iterator wouldn't last
+        std::string name;
+        if (added || materialFile(instance.base, name) == model.path) readInstance(line.file, instance); // again: this model was read again
+        if (!instance.made) continue;
+        info->gpuIndex = instance.gpuIndex;
+        info->smoothHull = instance.smoothHull;
+    }
+    m_loading.pop_back();
+}
+
 void ModelCache::buildVariant(const std::string& path, const std::string& material, MaterialVariant& made) {
     Model& out = *made.model;
     out.valid = false;
@@ -741,10 +764,11 @@ void ModelCache::buildVariant(const std::string& path, const std::string& materi
     u16 index = 0;
     if (isInstanceFile(material)) {
         const auto [it, added] = m_instances.try_emplace(material);
-        if (added) readInstance(material, it->second);
-        if (!it->second.made) return;
-        index = static_cast<u16>(it->second.gpuIndex);
-        made.smoothHull = it->second.smoothHull;
+        Instance& instance = it->second; // reading it may load a model that adds more: the iterator wouldn't last
+        if (added) readInstance(material, instance);
+        if (!instance.made) return;
+        index = static_cast<u16>(instance.gpuIndex);
+        made.smoothHull = instance.smoothHull;
     } else {
         std::string name;
         const std::string file = materialFile(material, name);
@@ -903,6 +927,8 @@ bool ModelCache::finish(const std::string& path, Prepared& in, Model& out) {
         }
         model.materialInfo.push_back(std::move(info));
     }
+    takeMaterials(model, cooked.instances);
+    for (size_t i = 0; i < remap.size(); ++i) remap[i] = static_cast<u16>(model.materialInfo[i].gpuIndex);
     std::vector<MeshData>& lods = cooked.lods;
     for (MeshData& lod : lods)
         for (Vertex& v : lod.vertices) v.material = v.material < remap.size() ? remap[v.material] : 0;
@@ -979,7 +1005,10 @@ std::vector<std::string> ModelCache::reloadChanged() {
             it = m_animations->entries.erase(it);
         }
     }
-    for (auto& [path, model] : m_models) {
+    std::vector<std::string> loaded; // reading one again may load another (the base of a .material file)
+    for (const auto& entry : m_models) loaded.push_back(entry.first);
+    for (const std::string& path : loaded) {
+        Model* model = m_models[path].get();
         std::string file = resolve(path);
         unsigned long long time = fileStamp(file);
         if (file.empty()) {
@@ -999,13 +1028,25 @@ std::vector<std::string> ModelCache::reloadChanged() {
     }
     const auto reread = [&](const std::string& path) { return std::find(changed.begin(), changed.end(), path) != changed.end(); };
     // Material instances: a changed file, or a reread base model, updates the renderer material in place
-    std::vector<std::string> instances;
-    for (auto& [material, instance] : m_instances) {
+    std::vector<std::string> instances, files;
+    for (const auto& entry : m_instances) files.push_back(entry.first);
+    for (const std::string& material : files) {
+        Instance& instance = m_instances[material];
         const std::string file = resolve(material);
         std::string name;
         const bool pictures = std::any_of(instance.pictures.begin(), instance.pictures.end(), [](const auto& p) { return pictureTime(p.first) != p.second; });
         if ((file.empty() ? 0 : fileWriteTime(file)) == instance.time && !pictures && !reread(materialFile(instance.base, name))) continue;
         if (readInstance(material, instance)) instances.push_back(material);
+    }
+    // Models drawn with them through their .import: the meshes too when a file couldn't be read before, or its outline wants the smoothed normals now
+    for (const std::string& path : loaded) {
+        Model& model = *m_models[path];
+        const bool remake = std::any_of(model.materialInfo.begin(), model.materialInfo.end(), [&](const MaterialInfo& m) {
+            if (m.instance.empty() || !m_gpu) return false;
+            const Instance& now = m_instances[m.instance];
+            return now.made && (m.gpuIndex != now.gpuIndex || (now.smoothHull && !m.smoothHull));
+        });
+        if (remake && load(path, model) && !reread(path)) changed.push_back(path);
     }
     // Material variants of a reread model, or with a material from one (old GPU meshes remain, like models). An instance's meshes are
     // only made anew when they couldn't be before, or when its outline wants the smoothed normals the renderer makes with a mesh
