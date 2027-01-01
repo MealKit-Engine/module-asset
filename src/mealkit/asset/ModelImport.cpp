@@ -894,7 +894,7 @@ u32 optimizeMoved(MeshData& mesh, const std::vector<MaterialData>& materials, st
 
 // Every length of the model times s (a uniform scale about its origin: rotations and scales stay)
 void scaleLengths(f32 s, MeshData& mesh, std::vector<CookedPiece>& pieces, std::vector<MorphTarget>& morphs, Skeleton& skeleton,
-                  std::vector<AnimationClip>& clips) {
+                  std::vector<AnimationClip>& clips, SpringBones& springs) {
     for (Vertex& v : mesh.vertices) v.position = v.position * s;
     for (CookedPiece& p : pieces) {
         p.center = p.center * s;
@@ -911,11 +911,14 @@ void scaleLengths(f32 s, MeshData& mesh, std::vector<CookedPiece>& pieces, std::
     for (int i = 0; i < 3; ++i) skeleton.root.m[3][i] *= s;
     for (AnimationClip& c : clips)
         for (JointPose& pose : c.poses) pose.translation = pose.translation * s;
+    for (SpringJoint& j : springs.joints) j.head *= s, j.tail *= s, j.stiffness *= s, j.radius *= s, j.gravity *= s; // it swings the same
+    for (SpringCollider& c : springs.colliders) c.a *= s, c.b *= s, c.radius *= s;
 }
 
 // Half a turn about y for a VRM 1.0, which looks the other way than every model here. Each joint's own axes turn with it, so a joint without a
 // rotation stays one, and clips too
-void turnAround(MeshData& mesh, std::vector<MorphTarget>& morphs, Skeleton& skeleton, std::vector<AnimationClip>& clips, VrmData& vrm) {
+void turnAround(MeshData& mesh, std::vector<MorphTarget>& morphs, Skeleton& skeleton, std::vector<AnimationClip>& clips, VrmData& vrm,
+                SpringBones& springs) {
     const auto turn = [](Vec3& v) { v = {-v.x, v.y, -v.z}; };
     const auto turnMatrix = [](Mat4& m) {
         for (int i = 0; i < 4; ++i)
@@ -930,6 +933,8 @@ void turnAround(MeshData& mesh, std::vector<MorphTarget>& morphs, Skeleton& skel
     for (AnimationClip& c : clips)
         for (JointPose& p : c.poses) p = AnimationClip::turned(p);
     turn(vrm.lookAt.offset);
+    for (SpringJoint& j : springs.joints) turn(j.head), turn(j.tail), turn(j.gravity);
+    for (SpringCollider& c : springs.colliders) turn(c.a), turn(c.b);
 }
 
 // Leaves out the largest mip levels until the texture fits. A block-compressed top level stays a multiple of 4
@@ -1048,6 +1053,15 @@ bool importModel(const std::string& path, CookedModel& model, TextureCompressor 
     for (const auto& [bone, node] : vrm.bones) {
         const auto at = std::find(skinState.nodes.begin(), skinState.nodes.end(), &data->nodes[node]);
         if (skin && at != skinState.nodes.end()) vrm.data.bones.push_back({bone, static_cast<i32>(at - skinState.nodes.begin())});
+    }
+    if (skin && importing.fileSprings) { // nodes to joints. A collider goes with the nearest joint above; what moves no joint is left out
+        model.springs = std::move(vrm.springs);
+        const auto jointAt = [&](u32 node) { return std::find(skinState.nodes.begin(), skinState.nodes.end(), &data->nodes[node]) - skinState.nodes.begin(); };
+        std::erase_if(model.springs.joints, [&](SpringJoint& j) { return static_cast<size_t>(j.joint = static_cast<u32>(jointAt(j.joint))) >= skinState.nodes.size(); });
+        for (SpringCollider& c : model.springs.colliders)
+            if (c.joint < data->nodes_count) c.joint = static_cast<u32>(skinState.jointOf(&data->nodes[c.joint]));
+        for (SpringChain& c : model.springs.chains)
+            if (c.center >= 0) c.center = skinState.jointOf(&data->nodes[c.center]);
     }
     std::vector<const cgltf_node*> pieceNodes;
     const cgltf_scene* sceneNode = data->scene ? data->scene : (data->scenes_count ? &data->scenes[0] : nullptr);
@@ -1168,11 +1182,17 @@ bool importModel(const std::string& path, CookedModel& model, TextureCompressor 
         return false;
     }
     if (!hadNormals) computeNormals(mesh);
-    if (vrm.data.version == 2) turnAround(mesh, morphs.list, model.skeleton, model.clips, vrm.data);
+    if (vrm.data.version == 2) turnAround(mesh, morphs.list, model.skeleton, model.clips, vrm.data, model.springs);
     vrm.data.lookAt.offset = vrm.data.lookAt.offset * importing.scale;
     model.vrm = std::move(vrm.data);
 
-    if (importing.scale != 1.0f) scaleLengths(importing.scale, mesh, model.pieces, morphs.list, model.skeleton, model.clips);
+    if (importing.scale != 1.0f) scaleLengths(importing.scale, mesh, model.pieces, morphs.list, model.skeleton, model.clips, model.springs);
+    if (model.skeleton.valid()) {
+        std::vector<std::string> problems;
+        addSprings(model.skeleton, importing, model.springs, problems);
+        for (const std::string& p : problems) MEALKIT_WARN("Model %s: %s", path.c_str(), p.c_str());
+        linkSprings(model.skeleton, model.springs);
+    }
 
     // Physics hull points and bounds: extracted deterministically from the original vertices before optimization (not dependent on meshoptimizer output)
     model.boundsMin = {1e30f, 1e30f, 1e30f};

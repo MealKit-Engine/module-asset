@@ -9,7 +9,7 @@ namespace {
 constexpr u32 kModelMagic = 0x444D4B4Du;  // "MKMD"
 constexpr u32 kCameraMagic = 0x434D4B4Du; // "MKMC"
 // Bumped when a layout below or a written struct changes (sizes are checked too, so a struct change without a bump still fails safely)
-constexpr u32 kModelVersion = 10; // 10: VRM and toon materials; 9: every skin, up to 256 joints, animation files; 2: material notes, 3: surface shader name, 4: its parameter values, 5: texture paths, 6: morph targets and cloth, 7: pieces, 8: collision
+constexpr u32 kModelVersion = 11; // 11: spring bones; 10: VRM and toon materials; 9: every skin, up to 256 joints, animation files; 2: material notes, 3: surface shader name, 4: its parameter values, 5: texture paths, 6: morph targets and cloth, 7: pieces, 8: collision
 constexpr u32 kCameraVersion = 1;
 
 struct Writer {
@@ -193,6 +193,14 @@ std::string writeCookedModel(const CookedModel& m) {
         w.pod(l.offset);
         for (const VrmRange& range : {l.inner, l.outer, l.down, l.up}) w.pod(range);
     }
+    w.array(m.springs.joints);
+    w.pod(static_cast<u32>(m.springs.chains.size()));
+    for (const SpringChain& c : m.springs.chains) {
+        w.pod(c.center);
+        w.array(c.colliders);
+    }
+    w.array(m.springs.colliders);
+    w.array(m.springs.driver);
     w.pod(m.collision.kind);
     w.array(m.collision.primitives);
     if (!m.attachPoints.empty()) { // at the end and only when there are any: files without are as before
@@ -351,6 +359,17 @@ bool readCookedModel(std::string_view bytes, CookedModel& m, std::string& error)
         r.pod(l.offset);
         for (VrmRange* range : {&l.inner, &l.outer, &l.down, &l.up}) r.pod(*range);
     }
+    r.array(m.springs.joints);
+    r.pod(n);
+    for (u32 i = 0; i < n && r.ok; ++i) {
+        SpringChain c;
+        r.pod(c.center);
+        r.array(c.colliders);
+        m.springs.chains.push_back(std::move(c));
+    }
+    r.array(m.springs.colliders);
+    r.array(m.springs.driver);
+    if (!checkSprings(m.springs, m.skeleton.joints.size())) r.ok = false;
     r.pod(m.collision.kind);
     r.array(m.collision.primitives);
     if (m.collision.kind > CollisionKind::Shapes) r.ok = false;

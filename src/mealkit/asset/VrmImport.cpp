@@ -12,6 +12,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <tuple>
+#include <utility>
 
 namespace mealkit::asset {
 namespace {
@@ -256,6 +257,124 @@ void readMaterial0(const Json& j, cgltf_material& gltf, VrmSource::Material& out
     unused(out, picture, {{"_ReceiveShadowTexture", "shadow receiving"}, {"_ShadingGradeTexture", "shading grade"}, {"_SphereAdd", "matcap"}, {"_RimTexture", "rim"}, {"_UvAnimMaskTexture", "uv animation mask"}});
 }
 
+Vec3 vec3(const Json& list, Vec3 otherwise = {}) {
+    return list.items.size() == 3 ? Vec3{list.items[0].real(0.0f), list.items[1].real(0.0f), list.items[2].real(0.0f)} : otherwise;
+}
+
+// A node in the rest pose: places in model space (z flipped like the vertices)
+struct NodePlace {
+    f32 m[16];
+    explicit NodePlace(const cgltf_node& node) { cgltf_node_transform_world(&node, m); }
+    Vec3 point(Vec3 p) const {
+        return {m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12], m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13], -(m[2] * p.x + m[6] * p.y + m[10] * p.z + m[14])};
+    }
+    f32 scale() const {
+        f32 most = 0.0f;
+        for (int c = 0; c < 3; ++c) most = std::max(most, m[c * 4] * m[c * 4] + m[c * 4 + 1] * m[c * 4 + 1] + m[c * 4 + 2] * m[c * 4 + 2]);
+        return std::sqrt(most);
+    }
+};
+
+const cgltf_node* nodeAt(const cgltf_data& data, i32 index) { return index >= 0 && static_cast<cgltf_size>(index) < data.nodes_count ? &data.nodes[index] : nullptr; }
+
+void addCollider(SpringBones& out, const cgltf_data& data, i32 node, Vec3 a, Vec3 b, f32 radius) { // a place in the list even when it is no use
+    const cgltf_node* n = nodeAt(data, node);
+    if (!n) {
+        out.colliders.push_back({~0u, {}, {}, 0.0f});
+        return;
+    }
+    const NodePlace place(*n);
+    out.colliders.push_back({static_cast<u32>(node), place.point(a), place.point(b), radius * place.scale()});
+}
+
+// secondaryAnimation: whole branches swing, each joint towards its first child and the last one 7 cm on (the specification's "For vrm0")
+void readSprings0(const Json& j, const cgltf_data& data, SpringBones& out) {
+    std::vector<std::vector<u32>> groups;
+    for (const Json& g : j["colliderGroups"].items) {
+        std::vector<u32>& group = groups.emplace_back();
+        for (const Json& c : g["colliders"].items) {
+            const Json& o = c["offset"]; // Unity's axes: z is the other way
+            const Vec3 at{o["x"].real(0.0f), o["y"].real(0.0f), -o["z"].real(0.0f)};
+            group.push_back(static_cast<u32>(out.colliders.size()));
+            addCollider(out, data, g["node"].index(), at, at, c["radius"].real(0.0f));
+        }
+    }
+    std::vector<u8> taken(data.nodes_count, 0);
+    for (const Json& g : j["boneGroups"].items) {
+        SpringChain chain;
+        chain.center = nodeAt(data, g["center"].index()) ? g["center"].index() : -1;
+        for (const Json& c : g["colliderGroups"].items)
+            if (const i32 i = c.index(); i >= 0 && static_cast<size_t>(i) < groups.size()) chain.colliders.insert(chain.colliders.end(), groups[static_cast<size_t>(i)].begin(), groups[static_cast<size_t>(i)].end());
+        SpringJoint s;
+        s.stiffness = g["stiffiness"].real(1.0f); // the format's own spelling
+        s.drag = g["dragForce"].real(0.4f);
+        s.radius = g["hitRadius"].real(0.02f);
+        const Json& down = g["gravityDir"]; // Unity's world axes are this engine's
+        s.gravity = Vec3{down["x"].real(0.0f), down["y"].real(-1.0f), down["z"].real(0.0f)} * g["gravityPower"].real(0.0f);
+        s.chain = static_cast<u32>(out.chains.size());
+        out.chains.push_back(std::move(chain));
+        std::vector<const cgltf_node*> open;
+        for (const Json& b : g["bones"].items)
+            if (const cgltf_node* n = nodeAt(data, b.index())) open.push_back(n);
+        while (!open.empty()) {
+            const cgltf_node* n = open.back();
+            open.pop_back();
+            if (std::exchange(taken[static_cast<size_t>(n - data.nodes)], u8{1})) continue;
+            open.insert(open.end(), n->children, n->children + n->children_count);
+            s.joint = static_cast<u32>(n - data.nodes);
+            s.head = s.tail = NodePlace(*n).point({});
+            if (n->children_count) s.tail = NodePlace(*n->children[0]).point({});
+            else if (n->parent)
+                if (const Vec3 on = s.head - NodePlace(*n->parent).point({}); length(on) > 1e-6f) s.tail = s.head + normalize(on) * 0.07f;
+            out.joints.push_back(s);
+        }
+    }
+}
+
+// VRMC_springBone. VRMC_springBone_extended_collider and VRMC_springBone_limit are not read: the plain shapes beside them are
+void readSprings1(const Json& j, const cgltf_data& data, VrmSource& source) {
+    SpringBones& out = source.springs;
+    for (const Json& c : j["colliders"].items) {
+        const Json &capsule = c["shape"]["capsule"], &shape = capsule.kind == Json::Kind::Object ? capsule : c["shape"]["sphere"];
+        const Vec3 a = vec3(shape["offset"]);
+        addCollider(out, data, c["node"].index(), a, &shape == &capsule ? vec3(shape["tail"]) : a, shape["radius"].real(0.0f));
+    }
+    const Json& groups = j["colliderGroups"];
+    u32 wrong = 0;
+    for (const Json& s : j["springs"].items) {
+        SpringChain chain;
+        chain.center = nodeAt(data, s["center"].index()) ? s["center"].index() : -1;
+        for (const Json& g : s["colliderGroups"].items)
+            if (const i32 i = g.index(); i >= 0 && static_cast<size_t>(i) < groups.items.size())
+                for (const Json& c : groups.items[static_cast<size_t>(i)]["colliders"].items)
+                    if (c.index() >= 0) chain.colliders.push_back(static_cast<u32>(c.index()));
+        const Json& joints = s["joints"];
+        for (size_t i = 0; i + 1 < joints.items.size(); ++i) { // the last one is only where the one before it points
+            const Json& from = joints.items[i];
+            const cgltf_node *head = nodeAt(data, from["node"].index()), *tail = nodeAt(data, joints.items[i + 1]["node"].index());
+            const cgltf_node* up = tail ? tail->parent : nullptr;
+            while (up && up != head) up = up->parent;
+            if (!head || !up) {
+                ++wrong;
+                continue;
+            }
+            SpringJoint k;
+            k.joint = static_cast<u32>(head - data.nodes);
+            k.head = NodePlace(*head).point({});
+            k.tail = NodePlace(*tail).point({});
+            k.stiffness = from["stiffness"].real(1.0f);
+            k.drag = from["dragForce"].real(0.5f);
+            k.radius = from["hitRadius"].real(0.0f);
+            const Vec3 down = vec3(from["gravityDir"], {0.0f, -1.0f, 0.0f});
+            k.gravity = Vec3{down.x, down.y, -down.z} * from["gravityPower"].real(0.0f);
+            k.chain = static_cast<u32>(out.chains.size());
+            out.joints.push_back(k);
+        }
+        out.chains.push_back(std::move(chain));
+    }
+    if (wrong) source.problems.push_back(std::to_string(wrong) + " spring bone joint(s) are not above the next one (left out)");
+}
+
 void readVrm0(const Json& vrm, cgltf_data& data, VrmSource& out) {
     out.data.version = 1;
     for (const Json& b : vrm["humanoid"]["humanBones"].items) {
@@ -293,6 +412,7 @@ void readVrm0(const Json& vrm, cgltf_data& data, VrmSource& out) {
         for (const auto& [key, to] : {std::pair{"lookAtHorizontalInner", &l.inner}, std::pair{"lookAtHorizontalOuter", &l.outer}, std::pair{"lookAtVerticalDown", &l.down}, std::pair{"lookAtVerticalUp", &l.up}})
             *to = {f[key]["xRange"].real(90.0f), f[key]["yRange"].real(l.expressions ? 1.0f : 10.0f)};
     }
+    readSprings0(vrm["secondaryAnimation"], data, out.springs);
     const Json& materials = vrm["materialProperties"]; // in the order of the glTF materials
     for (size_t i = 0; i < materials.items.size() && i < data.materials_count; ++i) readMaterial0(materials.items[i], data.materials[i], out.materials[i]);
 }
@@ -344,6 +464,11 @@ void readVrm(cgltf_data& data, VrmSource& out) {
     else if (!parse(one ? one : zero, vrm)) out.problems.push_back("its VRM part is damaged (read as a plain model)");
     else if (one) readVrm1(vrm, data, out);
     else readVrm0(vrm, data, out);
+    Json springs;
+    if (const char* text = extension(data.data_extensions, data.data_extensions_count, "VRMC_springBone")) { // also in a model that is no avatar
+        if (!parse(text, springs)) out.problems.push_back("its spring bones are damaged (left out)");
+        else readSprings1(springs, data, out);
+    }
     for (VrmSource::Material& m : out.materials)
         for (i32* t : {&m.shade, &m.shift, &m.outlineWidth})
             if (*t >= 0 && static_cast<cgltf_size>(*t) >= data.textures_count) *t = -1;
