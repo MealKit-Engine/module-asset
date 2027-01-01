@@ -456,9 +456,9 @@ const Model* ModelCache::get(const std::string& path) {
 }
 
 namespace {
-// "<model file>.glb#<material name>": the file ("" when the text isn't of that form), name the rest
+// "<model file>.glb#<material name>" (or .gltf, .vrm): the file ("" when the text isn't of that form), name the rest
 std::string materialFile(const std::string& material, std::string& name) {
-    for (const char* mark : {".glb#", ".gltf#"}) {
+    for (const char* mark : {".glb#", ".gltf#", ".vrm#"}) {
         const size_t at = material.find(mark);
         if (at == std::string::npos) continue;
         const size_t hash = at + std::strlen(mark) - 1;
@@ -536,7 +536,7 @@ struct ModelCache::AnimationFiles {
 #endif
         }
         if (ok && model.clips.empty()) ok = false, error = "no animations";
-        if (ok) entry.file = std::make_shared<const AnimationFile>(AnimationFile{std::move(model.skeleton), std::move(model.clips), model.scale});
+        if (ok) entry.file = std::make_shared<const AnimationFile>(AnimationFile{std::move(model.skeleton), std::move(model.clips), model.scale, model.vrm.version == 2});
         else MEALKIT_WARN("Animation file %s: %s", path.c_str(), error.c_str());
         return entries.emplace(path, std::move(entry)).first->second.file;
     }
@@ -552,7 +552,7 @@ void ModelCache::takeAnimations(Model& model) {
     }
     for (const std::string& path : model.animations) {
         std::vector<std::string> problems;
-        const u32 added = shareClips(m_animations->get(path, true), model.skeleton, model.importScale, model.clips, problems);
+        const u32 added = shareClips(m_animations->get(path, true), model.skeleton, model.importScale, model.clips, problems, model.vrm.version == 2);
         for (const std::string& p : problems) MEALKIT_WARN("Model %s, animation file %s: %s", model.path.c_str(), path.c_str(), p.c_str());
         MEALKIT_INFO("Model %s: %u clip(s) from %s", model.path.c_str(), added, path.c_str());
     }
@@ -756,6 +756,7 @@ bool ModelCache::finish(const std::string& path, Prepared& in, Model& out) {
     model.morphs = std::move(cooked.morphs);
     model.cloth = std::move(cooked.cloth);
     model.movedVertices = cooked.movedVertices;
+    model.vrm = std::move(cooked.vrm);
 
     // Textures → materials → vertex material indices into the renderer tables
     std::vector<u32> textureIds(cooked.textures.size(), kNoTexture);
@@ -792,6 +793,8 @@ bool ModelCache::finish(const std::string& path, Prepared& in, Model& out) {
         if (i < cooked.notes.size()) {
             info.surface = std::move(cooked.notes[i].surface);
             info.surfaceValues = std::move(cooked.notes[i].surfaceValues);
+            info.mtoon = cooked.notes[i].mtoon;
+            info.mtoon.shadeTexture = info.mtoon.shadeTexture < textureIds.size() ? textureIds[info.mtoon.shadeTexture] : kNoTexture;
         }
         model.materialInfo.push_back(std::move(info));
     }
@@ -817,6 +820,8 @@ bool ModelCache::finish(const std::string& path, Prepared& in, Model& out) {
     else if (!model.deforms())
         MEALKIT_INFO("Model %s: %u triangles, %u LOD(s)%s", path.c_str(), model.triangles[0], model.lodCount,
                      model.lodCount > 1 ? "" : " (too simple to reduce)");
+    if (model.vrm.valid())
+        MEALKIT_INFO("Model %s: VRM %s, %zu human bones, %zu expressions", path.c_str(), model.vrm.version == 1 ? "0.x" : "1.0", model.vrm.bones.size(), model.vrm.expressions.size());
     if (!model.pieces.empty()) MEALKIT_INFO("Model %s: breaks into %zu pieces", path.c_str(), model.pieces.size());
     if (model.deforms())
         MEALKIT_INFO("Model %s: %zu morph target(s), %zu cloth(s), %u moving vertices", path.c_str(), model.morphs.size(), model.cloth.size(), model.movedVertices);

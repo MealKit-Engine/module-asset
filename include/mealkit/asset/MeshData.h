@@ -87,6 +87,8 @@ inline constexpr u32 kMaterialWater = 1024u;
 // Cloth (asset/Cloth.h): capes, flags, banners. The vertices swing on the CPU, view only. Extras "mealkit_cloth" = how far (m) a vertex painted with
 // alpha 1 may leave its animated place (alpha 0 = pinned), "mealkit_clothStiffness", "mealkit_clothDamping", "mealkit_clothWind"
 inline constexpr u32 kMaterialCloth = 2048u;
+// Unlit (glTF KHR_materials_unlit): the base color as it is, whatever light there is
+inline constexpr u32 kMaterialUnlit = 4096u;
 
 struct MaterialData {
     f32 baseColor[4] = {1, 1, 1, 1}; // linear
@@ -157,12 +159,36 @@ inline bool isAssetRelativePath(const std::string& p) {
     return !p.empty() && p[0] != '/' && p[0] != '\\' && p.find(':') == std::string::npos && p.find("..") == std::string::npos;
 }
 
+// The values of a VRM avatar's MToon material, as VRMC_materials_mtoon 1.0 means them (0.x ones are converted). Colors are linear. Kept as the file has
+// them: what draws them takes them from here
+enum class MtoonOutline : u32 { None, World, Screen }; // outlineWidth: meters, or a part of the screen's height
+struct MtoonData {
+    u32 used = 0; // 1: the material is MToon
+    f32 shadeColor[3] = {0, 0, 0};
+    u32 shadeTexture = kNoTexture; // multiplies shadeColor; often the base color's. Like the texture fields of the material beside it
+    // Lit from -1 + shadingToony to 1 - shadingToony of dot(normal, light) + shadingShift
+    f32 shadingShift = 0.0f, shadingToony = 0.9f;
+    f32 giEqualization = 0.9f; // 1: light from around is the same on all sides
+    f32 receiveShadow = 1.0f;  // 0.x only
+    f32 rimColor[3] = {0, 0, 0};
+    f32 rimPower = 5.0f, rimLift = 0.0f, rimLightingMix = 1.0f;
+    f32 matcapColor[3] = {1, 1, 1};
+    MtoonOutline outline = MtoonOutline::None;
+    f32 outlineWidth = 0.0f;
+    f32 outlineColor[3] = {0, 0, 0};
+    f32 outlineLightingMix = 1.0f;
+    u32 transparentWithZWrite = 0;
+    i32 renderQueueOffset = 0; // among see-through materials: higher is drawn later
+    f32 uvScroll[2] = {0, 0}, uvRotation = 0.0f; // per second: texture sizes, radians
+};
+
 struct MaterialNotes {
     std::string name;                 // glTF material name ("" = none)
     std::vector<std::string> meshes;  // glTF mesh names using it, in file order, each once
     std::vector<std::string> ignored; // what loading ignored, in English ("clearcoat is not supported (ignored)")
     std::string surface;              // extras "mealkit_surface": assets/shaders/<name>.surface.hlsl ("" = none)
     std::vector<SurfaceValue> surfaceValues;
+    MtoonData mtoon;
 };
 
 // Model textures (render/TextureCache.h compresses them): what a glTF slot is used for

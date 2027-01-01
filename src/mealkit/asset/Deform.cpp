@@ -119,11 +119,18 @@ bool deform(const Model& model, DeformState& state, const DeformInput& in) {
     }
     state.seconds = in.seconds;
 
+    const std::vector<f32>* weights = in.weights;
+    std::vector<f32> ruled;
+    if (weights && !model.vrm.expressions.empty()) {
+        ruled = *weights;
+        applyExpressionRules(model.vrm, ruled);
+        weights = &ruled;
+    }
     std::fill(state.offsets.begin(), state.offsets.end(), VertexOffset{});
     bool moved = !model.cloth.empty();
     for (size_t i = 0; i < model.morphs.size(); ++i) {
         const MorphTarget& t = model.morphs[i];
-        const f32 w = in.weights ? (i < in.weights->size() ? (*in.weights)[i] : 0.0f) : t.rest;
+        const f32 w = weights ? (i < weights->size() ? (*weights)[i] : 0.0f) : t.rest;
         if (std::fabs(w) < 1e-4f) continue;
         moved = true;
         for (const MorphDelta& d : t.deltas) {

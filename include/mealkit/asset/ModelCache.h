@@ -8,6 +8,7 @@
 #include "mealkit/asset/ModelGpu.h"
 #include "mealkit/asset/Scatter.h"
 #include "mealkit/asset/Terrain.h"
+#include "mealkit/asset/Vrm.h"
 #include "mealkit/core/Math.h"
 #include "mealkit/scene/Scene.h"
 
@@ -44,6 +45,7 @@ struct MaterialInfo {
     u32 gpuOcclusionTexture = kNoTexture;    // the same for data.occlusionTexture
     std::string surface;                     // its surface shader ("" = none) and the values it gives it (material instances)
     std::vector<SurfaceValue> surfaceValues;
+    MtoonData mtoon; // shadeTexture: the renderer's index
 };
 
 // One piece of a model that breaks (Blender objects with the custom property "mealkit_piece", which the Blender add-on's Cut into Pieces makes).
@@ -95,6 +97,7 @@ struct Model {
     std::vector<MorphTarget> morphs;
     std::vector<ClothPart> cloth;
     u32 movedVertices = 0;
+    VrmData vrm; // a VRM avatar's bones, expressions and eyes (asset/Vrm.h)
     bool deforms() const { return movedVertices > 0; }
     // What it breaks into, in file order. The model itself is drawn whole: its other meshes, or all pieces together when there are none
     std::vector<ModelPiece> pieces;
