@@ -292,7 +292,7 @@ u32 shareClips(const std::shared_ptr<const AnimationFile>& file, const Skeleton&
         for (const AnimationClip& c : file->clips) {
             if (c.poses.empty()) continue;
             if (findClip(clips, c.name)) {
-                problems.push_back("clip '" + c.name + "' is left out: the model has one of that name");
+                problems.push_back("clip '" + c.name + "' " + std::string(kClipNameTaken));
                 continue;
             }
             auto made = std::make_shared<AnimationClip>();
@@ -347,7 +347,7 @@ u32 shareClips(const std::shared_ptr<const AnimationFile>& file, const Skeleton&
     for (const AnimationClip& c : file->clips) {
         if (c.poses.empty()) continue;
         if (findClip(clips, c.name)) {
-            problems.push_back("clip '" + c.name + "' is left out: the model has one of that name");
+            problems.push_back("clip '" + c.name + "' " + std::string(kClipNameTaken));
             continue;
         }
         AnimationClip clip;
