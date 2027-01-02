@@ -240,7 +240,7 @@ void jointMatrices(const Skeleton& skeleton, const std::vector<JointPose>& pose,
 }
 
 void skinPalette(const Skeleton& skeleton, const std::vector<JointPose>& pose, std::vector<BoneMatrix>& out) {
-    std::vector<Mat4> world;
+    thread_local std::vector<Mat4> world; // called for every character every frame
     jointMatrices(skeleton, pose, world);
     out.resize(world.size());
     for (size_t j = 0; j < world.size(); ++j) {
@@ -261,7 +261,7 @@ bool attachPlace(const Skeleton& skeleton, const std::vector<JointPose>& pose, c
     size_t joint = 0;
     while (joint < skeleton.joints.size() && skeleton.joints[joint].name != point.joint) ++joint;
     if (joint == skeleton.joints.size()) return false;
-    std::vector<Mat4> world;
+    thread_local std::vector<Mat4> world;
     jointMatrices(skeleton, pose, world);
     const auto& m = world[joint].m;
     // glTF to MealKit (z flipped on both sides), the axes made orthonormal again
