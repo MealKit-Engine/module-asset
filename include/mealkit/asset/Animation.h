@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // Skeletal animation (docs/ROADMAP.md stage 2 "Skeletal animation"). glTF skins/animations are moved here on load (asset::ModelCache).
@@ -102,6 +103,7 @@ struct AnimationFile {
 // Adds the file's clips to a model's. The same skeleton: joints go by name, ones the clip doesn't move or the file doesn't have stay at the model's rest
 // pose. Two humans with other names, axes or proportions: fitted (asset/Retarget.h). A clip whose name is taken is left out. scale: the model's import scale. Returns how many were added; problems (English): what doesn't fit.
 // turned: the model is a VRM 1.0, which the import turned half around. Its animation files look the way it did in its own file, so their clips turn with it
+inline constexpr std::string_view kClipNameTaken = "is left out: the model has one of that name"; // ends such a problem: nothing to fix, so it is logged as information
 u32 shareClips(const std::shared_ptr<const AnimationFile>& file, const Skeleton& skeleton, f32 scale, std::vector<AnimationClip>& clips,
                std::vector<std::string>& problems, bool turned = false);
 
