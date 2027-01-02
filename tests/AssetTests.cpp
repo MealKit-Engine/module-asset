@@ -2505,6 +2505,67 @@ TEST_CASE(asset, camera_clip) {
 }
 #endif
 
+// What stands on a cutscene's timeline besides the camera: places between keys, showing and hiding, sounds, effects and subtitles; and that files of
+// version 1 read as before
+TEST_CASE(asset, cutscene_timeline) {
+    asset::Cutscenes cutscenes;
+    std::vector<std::string> errs;
+    TEST_CHECK(cutscenes.parse("@format cutscene 2\nhidePlayers true\n"
+                               "actor Mina models/tree.glb\n  key 2 4 0 0 turn 0 90 0 scale 2\n  key 0 0 0 0\n  straight\n  anim 1 wave once blend 0.5\n  anim 0 walk\n  face 1 happy 1\n"
+                               "object Big Gate\n  hide 3\n  show 5\n"
+                               "sound 0.5 door_open for 2 at Big Gate\nvoice 1 hello at Mina\neffect 2 spark\nsubtitle 3 4 Mina: cut.hello\nevent 1 Boom\n",
+                               "meet.cutscene", "meet", errs));
+    TEST_CHECK(errs.empty());
+    const asset::Cutscenes::Cutscene* c = cutscenes.find("meet");
+    TEST_CHECK(c && c->playable() && !c->clip && c->stage && c->length == 7.0f);
+    if (c && c->stage && c->stage->objects.size() == 2 && c->stage->cues.size() == 4) {
+        const asset::StageObject* mina = c->stage->find("Mina");
+        const asset::StageObject* gate = c->stage->find("Big Gate");
+        TEST_CHECK(c->stage->hidePlayers && mina && mina->actor() && gate && !gate->actor());
+        asset::StageKey at;
+        TEST_CHECK(!gate->place(0.0f, at) && gate->visible(0.0f) && !gate->visible(3.5f) && gate->visible(5.0f));
+        TEST_CHECK(mina->place(1.0f, at) && std::fabs(at.position.x - 2.0f) < 1e-4f && std::fabs(at.scale - 1.5f) < 1e-4f);
+        TEST_CHECK(std::fabs(dot(rotate(at.rotation, Vec3{0, 0, 1}), rotate(asset::quatFromDegrees({0, 45, 0}), Vec3{0, 0, 1})) - 1.0f) < 1e-3f);
+        TEST_CHECK(mina->place(-1.0f, at) && at.position.x == 0.0f && mina->place(99.0f, at) && at.position.x == 4.0f && at.scale == 2.0f);
+        TEST_CHECK(mina->clips.size() == 2 && mina->clips[0].clip == "walk" && mina->clips[1].once && mina->clips[1].blend == 0.5f);
+        const asset::StageCue& sound = c->stage->cues[0];
+        const asset::StageCue& line = c->stage->cues[3];
+        TEST_CHECK(sound.kind == asset::StageCue::Kind::Sound && sound.seconds == 2.0f && sound.object == "Big Gate" && sound.name == "door_open");
+        TEST_CHECK(line.kind == asset::StageCue::Kind::Subtitle && line.seconds == 4.0f && line.object == "Mina" && line.name == "cut.hello");
+    } else
+        TEST_CHECK(false);
+    // Turning by 90 degrees about y looks along +x
+    TEST_CHECK(length(rotate(asset::quatFromDegrees({0, 90, 0}), Vec3{0, 0, 1}) - Vec3{1, 0, 0}) < 1e-5f);
+
+    // A pose: the clip before fades out while the next one comes in, and `once` stays on its last frame
+    asset::Model model;
+    model.skeleton.joints.push_back({});
+    for (const auto& [name, x] : {std::pair{"walk", 1.0f}, {"wave", 3.0f}}) {
+        asset::AnimationClip clip;
+        clip.name = name, clip.duration = 1.0f;
+        clip.frames = static_cast<u32>(asset::kClipFrameRate) + 1;
+        asset::JointPose joint;
+        joint.translation = {x, 0, 0};
+        clip.poses.assign(clip.frames, joint);
+        clip.keyed = {1};
+        model.clips.push_back(clip);
+    }
+    if (c && c->stage && !c->stage->objects.empty()) {
+        std::vector<asset::JointPose> pose;
+        const auto x = [&](f32 seconds) { return asset::stagePose(c->stage->objects[0], model, seconds, pose) ? pose[0].translation.x : -1.0f; };
+        TEST_CHECK(std::fabs(x(0.5f) - 1.0f) < 1e-4f && std::fabs(x(5.0f) - 3.0f) < 1e-4f);
+        const f32 middle = x(1.25f);
+        TEST_CHECK(middle > 1.2f && middle < 2.8f);
+        TEST_CHECK(x(-1.0f) == -1.0f);
+    }
+
+    // Lines that say nothing useful are reported by their number, the rest still plays
+    TEST_CHECK(!cutscenes.parse("@format cutscene 2\nkey 0 1 2 3\nactor A\nsound x y\nsubtitle 1 2 hi\n", "bad.cutscene", "bad", errs));
+    std::string all;
+    for (const std::string& e : errs) all += e + "\n";
+    TEST_CHECK(all.find("bad.cutscene(2)") != std::string::npos && all.find("bad.cutscene(3)") != std::string::npos && all.find("bad.cutscene(4)") != std::string::npos);
+}
+
 TEST_CASE(asset, animation_layers) {
     // hips > spine > arm, hips > leg; each clip moves every joint by its own amount on x, and turns the arm by `turn` per second
     asset::Skeleton sk;
